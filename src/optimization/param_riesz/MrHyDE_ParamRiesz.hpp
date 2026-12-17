@@ -37,6 +37,8 @@ public:
   // ys[s] <- P^-1 xs[s]
   virtual void applyInverse(const std::vector<vector_RCP> & xs, const std::vector<vector_RCP> & ys) const = 0;
 
+  const matrix_RCP & getMatrix() const { return P; }
+
 protected:
 
   matrix_RCP P;

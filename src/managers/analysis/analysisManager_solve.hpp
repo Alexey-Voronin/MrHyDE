@@ -749,6 +749,9 @@ void AnalysisManager::ROLSolve()
     runOptCheckBlock(ROLsettings, x, obj, comm_->getRank());
   }
 
+  TEUCHOS_TEST_FOR_EXCEPTION(settings_->sublist("Analysis").get<bool>("Hessian block preconditioner", false),
+    std::runtime_error, "Hessian block preconditioner works with analysis type ROL2 only.");
+
   // Teuchos::Time timer("Optimization Time", true);
 
   // Run algorithm.
@@ -972,6 +975,11 @@ void AnalysisManager::ROL2Solve()
   if (do_gh_check)
   {
     runOptCheckBlock(ROLsettings, x, obj, comm_->getRank());
+  }
+
+  if (settings_->sublist("Analysis").get<bool>("Hessian block preconditioner", false)) {
+    obj->buildBlockPrecond(*x, settings_->sublist("Analysis").sublist("Hessian block preconditioner settings"),
+                           verbosity_);
   }
 
   // Teuchos::Time timer("Optimization Time", true);

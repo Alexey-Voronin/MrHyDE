@@ -46,6 +46,10 @@ ENDIF()
 IF(NOT ";${Trilinos_PACKAGE_LIST};" MATCHES ";Zoltan2(Core)?;")
   MESSAGE(FATAL_ERROR "MrHyDE needs Trilinos with Zoltan2: configure Trilinos with -DTrilinos_ENABLE_Zoltan2:BOOL=ON")
 ENDIF()
+IF(";${Trilinos_PACKAGE_LIST};" MATCHES ";Adelus;")
+  MESSAGE("   Found Adelus: the Hessian block preconditioner can distribute its window block")
+  ADD_DEFINITIONS(-DMrHyDE_HAVE_ADELUS)
+ENDIF()
 MESSAGE("End of Trilinos details\n")
 
 

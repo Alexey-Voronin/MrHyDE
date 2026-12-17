@@ -18,6 +18,7 @@
 #include "solverManager.hpp"
 #include "postprocessManager.hpp"
 #include "parameterManager.hpp"
+#include "MrHyDE_HessBlockPrecond.hpp"
 
 //#include "ROL_RiskVector.hpp"
 
@@ -46,6 +47,7 @@ namespace ROL {
     Teuchos::RCP<Teuchos::Time> hessvectimer = Teuchos::TimeMonitor::getNewCounter("MrHyDE::Objective::hessVec()");
     std::function<void(MrHyDE_OptVector &)> writeControl;
     int writeFrequency = 0, numAccepted = 0;
+    Teuchos::RCP<HessBlockPrecond> blockPrecond;
     
   public:
     
@@ -163,6 +165,20 @@ namespace ROL {
       params->updateParams(u);
     }
     
+    void buildBlockPrecond(const Vector<Real> & x, Teuchos::ParameterList & opts, const int verbosity) {
+      blockPrecond = Teuchos::rcp(new HessBlockPrecond(solver, postproc, params));
+      blockPrecond->setup(*this, Teuchos::dyn_cast<const MrHyDE_OptVector>(x), opts, verbosity);
+    }
+
+    // Replaces ROL's default v.dual(); truncated CG then measures the step, and the trust-region radius, in this P.
+    void precond(Vector<Real> &Pv, const Vector<Real> &v, const Vector<Real> &x, Real &tol) override {
+      if (blockPrecond == Teuchos::null) {
+        Pv.set(v.dual());
+        return;
+      }
+      blockPrecond->apply(Teuchos::dyn_cast<MrHyDE_OptVector>(Pv), Teuchos::dyn_cast<const MrHyDE_OptVector>(v));
+    }
+
     /*!
      \brief Generate data to plot objective function
      */
