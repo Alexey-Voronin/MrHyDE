@@ -1342,6 +1342,7 @@ void VDNS<EvalT>::updateIntegratedQuantitiesDependents() {
 
   if ( inoutflow ) {
     // The IQs are volume, total heating*(gamma - 1), (gamma - 1)*heat flux, gamma*velocity flux 
+    int IQ_start_ = IQ_start;
     parallel_for("VDNS update p0 dp0dt",
                 RangePolicy<AssemblyExec>(0,1),
                 MRHYDE_LAMBDA (const int s) {
@@ -1349,19 +1350,20 @@ void VDNS<EvalT>::updateIntegratedQuantitiesDependents() {
       // dp0/dt + 1/vol*p0*vf = 1/vol*hf + 1/vol*heat
       // see equation 10 in gravemeier
 
-      dp0dt(0) = 1./IQs(IQ_start)*(IQs(IQ_start+3) + IQs(IQ_start+1) - p0(0)*IQs(IQ_start+2));
+      dp0dt(0) = 1./IQs(IQ_start_)*(IQs(IQ_start_+3) + IQs(IQ_start_+1) - p0(0)*IQs(IQ_start_+2));
       p0(0) = p0(0) + deltat*dp0dt(0);
 
     });
   } else {
     // The two IQs are RGas * m_total and \int 1/T 
+    int IQ_start_ = IQ_start;
     parallel_for("VDNS update p0 dp0dt",
                 RangePolicy<AssemblyExec>(0,1),
                 MRHYDE_LAMBDA (const int s) {
     
       // p0 = R \int \rho dvol / \int 1/T dvol
 
-      ScalarT pnew = IQs(IQ_start)/IQs(IQ_start+1);  // eqn 8 in Gravemeier
+      ScalarT pnew = IQs(IQ_start_)/IQs(IQ_start_+1);  // eqn 8 in Gravemeier
 
       dp0dt(0) = (pnew - p0(0))/deltat;
       p0(0) = pnew;

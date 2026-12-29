@@ -16,6 +16,16 @@
 
 namespace MrHyDE {
   
+  // Order-2 hex H(curl) and H(div) data for a sum-factorized E residual, kept only when it rebuilds the database tables
+  struct TensorHexData {
+    bool ok = false;
+    View_Sc4 tableE, tableCurlE, tableB;              // the database tables the data were checked against
+    View_Sc2 line, dline, bubble;                     // closed values and derivatives, open values, at the 1D Gauss points
+    Kokkos::View<int**,AssemblyDevice> srcE, srcB;    // [key][tensor slot]: the oriented DOF feeding the slot
+    View_Sc2 sgnE, sgnB;                              // [key][tensor slot]: its sign
+    View_Sc3 jinv, jdj;                               // [key](3,3): J^{-1} and J/det J
+  };
+  
   // =================================================================
   // =================================================================
   template<class EvalT>
@@ -64,6 +74,7 @@ namespace MrHyDE {
       set_butcher_A = vector<Kokkos::View<ScalarT**,AssemblyDevice> >(numSets);
       set_butcher_b = vector<Kokkos::View<ScalarT*,AssemblyDevice> >(numSets);
       set_butcher_c = vector<Kokkos::View<ScalarT*,AssemblyDevice> >(numSets);
+      set_butcher_c_host = vector<View_Sc1::host_mirror_type>(numSets);
   
     }
 
@@ -104,6 +115,9 @@ namespace MrHyDE {
     // ========================================================================================
   
     void resetResidual();
+
+    // Zeroes only the first numrows rows: res has as many rows as the block's largest group
+    void resetResidual(const int & numrows);
   
     // ========================================================================================
     // ========================================================================================
@@ -114,12 +128,14 @@ namespace MrHyDE {
     // Compute the seeded solutions for general transient problems
     ////////////////////////////////////////////////////////////////////////////////////
     
+    // numrows >= 0 fills only those rows of the block-sized arrays u, u_prev and u_stage
     void computeSolnTransientSeeded(const size_t & set,
                                     View_Sc3 u,
                                     View_Sc4 u_prev,
                                     View_Sc4 u_stage,
                                     const int & seedwhat,
-                                    const int & index=0);
+                                    const int & index=0,
+                                    const int & numrows=-1);
     
     ////////////////////////////////////////////////////////////////////////////////////
     // Compute the seeded solutions for steady-state problems
@@ -226,6 +242,11 @@ namespace MrHyDE {
   
     View_EvalT2 getSolutionField(const string & label, const bool & evaluate = SOL_FIELD_EVAL,
                               const bool & markUpdated = false);
+
+    // The DOF values, basis and component evaluateSolutionField would combine for a plain volume field
+    // (a solution or its time derivative); false if the field needs any other treatment
+    bool getVolumeFieldSource(const string & label, View_EvalT2 & solvals, CompressedView<View_Sc4> & basis,
+                              int & component);
     // ========================================================================================
     // ========================================================================================
   
@@ -512,6 +533,8 @@ namespace MrHyDE {
     ScalarT time, alpha, deltat;
     
     size_t block, phase_block=0, localEID, globalEID;
+    int geo_block = -1, geo_group = -1;  // group whose points the volume x, y and z hold; -1 if unknown
+    TensorHexData tensor_hex;                                   // copied from the group data by updateWorkset
     
     vector<SolutionField<EvalT> > soln_fields, side_soln_fields, point_soln_fields;
     vector<ScalarField> scalar_fields, side_scalar_fields, point_scalar_fields;
@@ -562,6 +585,8 @@ namespace MrHyDE {
 
     vector<Kokkos::View<ScalarT**,AssemblyDevice> > set_butcher_A; // [set]
     vector<Kokkos::View<ScalarT*,AssemblyDevice> > set_butcher_b, set_butcher_c, set_BDF_wts; // [set]
+    View_Sc1::host_mirror_type butcher_c_host;                  // Host copy of butcher_c for the stage time
+    vector<View_Sc1::host_mirror_type> set_butcher_c_host;     // [set]
     
     vector<vector<int> > set_usebasis, phase_set_usebasis;
     vector<int> usebasis, phase_usebasis;

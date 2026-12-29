@@ -18,12 +18,8 @@ void AssemblyManager<Node>::createWorkset() {
   debugger->print("**** Starting AssemblyManager::createWorkset ...");
   
 #ifndef MrHyDE_NO_AD
-  bool fully_explicit = settings->sublist("Solver").get<bool>("fully explicit",false);
-  string analysis_type = settings->sublist("Analysis").get<string>("analysis type","forward");
-  bool requires_AD = true;
-  if (fully_explicit && (analysis_type == "forward" || analysis_type == "dry-run")) {
-    requires_AD = false;
-  }
+  // A fully explicit run evaluates no AD type: its adjoint and tangent sweeps (explicitSplitAdjoint, explicitSolver) use ScalarT
+  bool requires_AD = !settings->sublist("Solver").get<bool>("fully explicit",false);
 #endif
   
   for (size_t block=0; block<groups.size(); ++block) {
@@ -209,6 +205,10 @@ void AssemblyManager<Node>::createWorkset() {
       }
 
       if ((requires_AD && !found) || groupData[block]->multiscale || !allow_autotune) {
+        // Earlier blocks may have built no AD workset (empty on this rank, fully explicit), but wkset_AD is indexed by block
+        while (wkset_AD.size() < block) {
+          wkset_AD.push_back(Teuchos::rcp( new Workset<AD>(wkset_AD.size(), physics->set_names.size())));
+        }
         // AD workset
         wkset_AD.push_back(Teuchos::rcp( new Workset<AD>(info, numVars, isTransient,
                                                          disc->basis_types[block],
@@ -322,9 +322,7 @@ void AssemblyManager<Node>::updateWorksetTime(Teuchos::RCP<Workset<EvalT> > & ws
 
   if (isTransient) {
     // TMW: tmp fix
-    auto butcher_c = Kokkos::create_mirror_view(wset->butcher_c);
-    Kokkos::deep_copy(butcher_c, wset->butcher_c);
-    ScalarT timeval = current_time + butcher_c(wset->current_stage)*deltat;
+    ScalarT timeval = current_time + wset->butcher_c_host(wset->current_stage)*deltat;
     
     wset->setTime(timeval);
     wset->setDeltat(deltat);
@@ -561,11 +559,13 @@ void AssemblyManager<Node>::setWorksetButcher(const size_t & set, Teuchos::RCP<W
   wset->set_butcher_A[set] = butcher_A;
   wset->set_butcher_b[set] = butcher_b;
   wset->set_butcher_c[set] = butcher_c;
+  wset->set_butcher_c_host[set] = Kokkos::create_mirror_view_and_copy(HostMem(), butcher_c);
 
   // TODO dont like this... but should protect against 1 set errors
   wset->butcher_A = butcher_A;
   wset->butcher_b = butcher_b;
   wset->butcher_c = butcher_c;
+  wset->butcher_c_host = wset->set_butcher_c_host[set];
 
 }
 
@@ -716,10 +716,12 @@ void AssemblyManager<Node>::updateWorksetBoundary(Teuchos::RCP<Workset<EvalT> > 
   ///////////////////////////////////////////////////////////
   // Reset the residual and data in the workset
   
-  wset->reset();
+  // A boundary group uses only the first numElem rows of the block-sized arrays
+  wset->numElem = boundary_groups[block][grp]->numElem;
+  wset->resetResidual(wset->numElem);
+  wset->resetSolutionFields();
   wset->sidename = boundary_groups[block][grp]->sidename;
   wset->currentside = boundary_groups[block][grp]->sidenum;
-  wset->numElem = boundary_groups[block][grp]->numElem;
 
   ///////////////////////////////////////////////////////////
   // Update the observational data stored in the workset
@@ -746,7 +748,7 @@ void AssemblyManager<Node>::updateWorksetBoundary(Teuchos::RCP<Workset<EvalT> > 
         wset->computeSolnTransientSeeded(set, groupData[block]->sol[set],
                                           groupData[block]->sol_prev[set],
                                           groupData[block]->sol_stage[set],
-                                          seedwhat, seedindex);
+                                          seedwhat, seedindex, wset->numElem);
       }
     }
   }
@@ -1005,6 +1007,7 @@ void AssemblyManager<Node>::updateWorkset(Teuchos::RCP<Workset<EvalT> > & wset, 
   
   wset->numElem = groups[block][grp]->numElem;
   this->updateGroupData(wset, block, grp);
+  wset->tensor_hex = groupData[block]->tensor_hex;
   
   //wset->h = groups[block][grp]->hsize;
   if (mesh->getPhaseDimension() > 0) {
@@ -1044,6 +1047,11 @@ void AssemblyManager<Node>::updateWorkset(Teuchos::RCP<Workset<EvalT> > & wset, 
     }
     if (ip.size() > 2) {
       wset->setScalarField(ip[2],"z");
+    }
+    // While x, y and z are this group's stored points, the function managers may reuse values that depend only on them
+    if (!wset->isOnSide && !wset->isOnPoint) {
+      wset->geo_block = block;
+      wset->geo_group = grp;
     }
   }
   // Update the integration info and basis in workset
@@ -1289,9 +1297,7 @@ template<class EvalT>
 void AssemblyManager<Node>::updateStage(Teuchos::RCP<Workset<EvalT> > & wset, const int & stage, const ScalarT & current_time,
                                         const ScalarT & deltat) {
   wset->setStage(stage);
-  auto butcher_c = Kokkos::create_mirror_view(wset->butcher_c);
-  Kokkos::deep_copy(butcher_c, wset->butcher_c);
-  ScalarT timeval = current_time + butcher_c(stage)*deltat;
+  ScalarT timeval = current_time + wset->butcher_c_host(stage)*deltat;
   wset->setTime(timeval);
   wset->setDeltat(deltat);
   wset->alpha = 1.0/deltat;

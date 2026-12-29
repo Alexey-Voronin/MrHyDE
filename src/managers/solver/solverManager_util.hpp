@@ -121,16 +121,28 @@ void SolverManager<Node>::setDirichlet(const size_t & set, vector_RCP & u) {
     }
     
     // set point dbcs
-    vector<vector<GO> > pointDOFs = disc->point_dofs[set];
-    for (size_t block=0; block<blocknames.size(); ++block) {
-      vector<GO> pt_dofs = pointDOFs[block];
-      Kokkos::View<LO*,LA_device> ptdofs("pointwise dofs", pointDOFs[block].size());
-      auto ptdofs_host = Kokkos::create_mirror_view(ptdofs);
-      for (size_t i = 0; i < pt_dofs.size(); i++) {
-        LO row = linalg->overlapped_map[set]->getLocalElement(pt_dofs[i]); // TMW: this is a temporary fix
-        ptdofs_host(i) = row;
+    if (point_dof_lids.size() <= set) {
+      point_dof_lids.resize(set+1);
+    }
+    if (point_dof_lids[set].empty()) {
+      vector<vector<GO> > pointDOFs = disc->point_dofs[set];
+      for (size_t block=0; block<blocknames.size(); ++block) {
+        vector<GO> pt_dofs = pointDOFs[block];
+        Kokkos::View<LO*,LA_device> ptdofs("pointwise dofs", pointDOFs[block].size());
+        auto ptdofs_host = Kokkos::create_mirror_view(ptdofs);
+        for (size_t i = 0; i < pt_dofs.size(); i++) {
+          LO row = linalg->overlapped_map[set]->getLocalElement(pt_dofs[i]); // TMW: this is a temporary fix
+          ptdofs_host(i) = row;
+        }
+        Kokkos::deep_copy(ptdofs,ptdofs_host);
+        point_dof_lids[set].push_back(ptdofs);
       }
-      Kokkos::deep_copy(ptdofs,ptdofs_host);
+    }
+    for (size_t block=0; block<point_dof_lids[set].size(); ++block) {
+      auto ptdofs = point_dof_lids[set][block];
+      if (ptdofs.extent(0) == 0) {
+        continue;
+      }
       parallel_for("solver initial scalar",
                    RangePolicy<LA_exec>(0,ptdofs.extent(0)),
                    MRHYDE_LAMBDA (const int i ) {

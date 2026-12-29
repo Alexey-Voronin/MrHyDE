@@ -487,11 +487,12 @@ void SubGridDtN_Solver::solve(View_Sc3 coarse_sol,
                              macroelemindex, time, macrowkset, macrogrp, macro_beta);
 
             auto mres = macrowkset.res;
+            int time_steps_ = time_steps;
             parallel_for("subgrid DtN solver set res from flux",
                          RangePolicy<AssemblyExec>(0,total_res.extent(0)),
                          MRHYDE_LAMBDA (const size_type elem ) {
               for (size_type dof=0; dof<total_res.extent(1); ++dof) {
-                total_res(elem,dof) += mres(elem,dof)/(ScalarT)time_steps;
+                total_res(elem,dof) += mres(elem,dof)/(ScalarT)time_steps_;
               }
             });
           }

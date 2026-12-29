@@ -219,6 +219,8 @@ void AssemblyManager<Node>::createGroups() {
           mesh->getSTKSideElements(blocknames[block], sideEntities, local_side_Ids, side_output);
           DRV sidenodes;
           mesh->getSTKElementVertices(side_output, blocknames[block], sidenodes);
+          auto sidenodes_host = Kokkos::create_mirror_view(sidenodes);
+          Kokkos::deep_copy(sidenodes_host, sidenodes);
           
           size_t numSideElem = local_side_Ids.size();
           size_t belemProg = 0;
@@ -265,7 +267,7 @@ void AssemblyManager<Node>::createGroups() {
                   sideIndex = local_side_Ids[group[e+prog]];
                   for (size_type n=0; n<host_currnodes.extent(1); n++) {
                     for (size_type m=0; m<host_currnodes.extent(2); m++) {
-                      host_currnodes(e,n,m) = sidenodes(group[e+prog],n,m);
+                      host_currnodes(e,n,m) = sidenodes_host(group[e+prog],n,m);
                     }
                   }
                 }
@@ -384,10 +386,10 @@ void AssemblyManager<Node>::createGroups() {
         ///////////////////////////////////////////////////////////////////////////////////
         
         if (block_boundary_groups.size() > 0) {
-          Kokkos::View<bool*> beenadded("been processed",numTotalElem);
+          Kokkos::View<bool*,HostDevice> beenadded("been processed",numTotalElem);
           deep_copy(beenadded,false);
           
-          Kokkos::View<bool**> onbndry("onbndry",numTotalElem,block_boundary_groups.size());
+          Kokkos::View<bool**,HostDevice> onbndry("onbndry",numTotalElem,block_boundary_groups.size());
           deep_copy(onbndry,false);
           
           for (size_t bc=0; bc<block_boundary_groups.size(); ++bc) {

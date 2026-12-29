@@ -138,9 +138,15 @@ void SolverManager<Node>::completeSetup() {
   if (store_vectors) {
     for (size_t set=0; set<setnames.size(); ++set) {
       res.push_back(linalg->getNewVector(set));
-      res_over.push_back(linalg->getNewOverlappedVector(set));
-      du_over.push_back(linalg->getNewOverlappedVector(set));
       du.push_back(linalg->getNewVector(set));
+      if (linalg->getHaveOverlapped()) {
+        res_over.push_back(linalg->getNewOverlappedVector(set));
+        du_over.push_back(linalg->getNewOverlappedVector(set));
+      }
+      else {
+        res_over.push_back(res[set]);
+        du_over.push_back(du[set]);
+      }
     }
   }
 
@@ -507,7 +513,7 @@ SolverManager<Node>::auxToPrimaryGids(const size_t & set,
       const std::vector<GO> prim_gids = from_map ? std::vector<GO>() : disc->getGIDs(set, b, local_elem_id);
       for (size_t j = 0; j < aux_off.size(); ++j) {
         const GO aux_gid = aux_gids[aux_off[j]];
-        const GO prim_gid = from_map ? linalg->overlapped_map[set]->getGlobalElement(disc->dof_lids[set](local_elem_id, prim_off[j]))
+        const GO prim_gid = from_map ? linalg->overlapped_map[set]->getGlobalElement(disc->dof_lids_host[set](local_elem_id, prim_off[j]))
                                      : prim_gids[prim_off[j]];
         auto ins = aux2prim.emplace(aux_gid, prim_gid);
         if (!ins.second && ins.first->second != prim_gid && conflictGid < 0) conflictGid = aux_gid;
@@ -1132,17 +1138,14 @@ void SolverManager<Node>::setupExplicitMass() {
     this->buildExplicitMass(set);
   }
   
-  for (size_t set=0; set<useBasis.size(); ++set) {
-    if (store_vectors) {
-      q_pcg.push_back(linalg->getNewVector(set));
-      z_pcg.push_back(linalg->getNewVector(set));
-      p_pcg.push_back(linalg->getNewVector(set));
-      r_pcg.push_back(linalg->getNewVector(set));
-      if (linalg->getHaveOverlapped() && assembler->matrix_free) {
-        q_pcg_over.push_back(linalg->getNewOverlappedVector(set));
-        p_pcg_over.push_back(linalg->getNewOverlappedVector(set));
-      }
-    }
+  // The first PCG solve of each set allocates its work vectors: Chebyshev and lumped solves never use them
+  if (store_vectors) {
+    q_pcg.resize(useBasis.size());
+    z_pcg.resize(useBasis.size());
+    p_pcg.resize(useBasis.size());
+    r_pcg.resize(useBasis.size());
+    q_pcg_over.resize(useBasis.size());
+    p_pcg_over.resize(useBasis.size());
   }
   
   debugger->print("**** Finished SolverManager::setupExplicitMass()");
@@ -1162,6 +1165,12 @@ void SolverManager<Node>::buildExplicitMass(const size_t & set) {
   bool compute_matrix = true;
   if (assembler->lump_mass || assembler->matrix_free) {
     compute_matrix = false;
+  }
+  if (this->explicitMassUnused(set)) {
+    compute_matrix = false;
+    if (explicitMass.size() > set) {
+      explicitMass[set] = Teuchos::null;
+    }
   }
   
   matrix_RCP mass;
@@ -1211,6 +1220,12 @@ void SolverManager<Node>::buildExplicitMass(const size_t & set) {
   
   debugger->print("**** Finished SolverManager::buildExplicitMass()");
 
+}
+
+template<class Node>
+bool SolverManager<Node>::explicitMassUnused(const size_t & set) const {
+  return set < explicitMassInv.size() && explicitMassInv[set].mode == ExplicitMassInverse::Mode::Chebyshev &&
+         explicitMassInv[set].degree == 1 && !explicit_cfg.operator_check && !print_mass;
 }
 
 // ========================================================================================
@@ -1592,6 +1607,13 @@ void SolverManager<Node>::setupExplicitSplit() {
       "E/B split, which requires:" + fail);
   }
 
+  // Drop the setup-time masses of those sets; buildExplicitMass skips them from now on
+  for (size_t set=0; set<explicitMass.size(); ++set) {
+    if (this->explicitMassUnused(set)) {
+      explicitMass[set] = Teuchos::null;
+    }
+  }
+
   debugger->print("**** Finished SolverManager::setupExplicitSplit()");
 
 }
@@ -1637,7 +1659,8 @@ void SolverManager<Node>::applyExplicitMassConstraints(const size_t & set) {
   
   typedef typename Node::execution_space LA_exec;
   
-  if (set < explicitNumFixedDOF.size() && explicitNumFixedDOF[set] > 0 && set < explicitMass.size()) {
+  if (set < explicitNumFixedDOF.size() && explicitNumFixedDOF[set] > 0 && set < explicitMass.size() &&
+      !explicitMass[set].is_null()) {
     
     matrix_RCP mass = explicitMass[set];
     auto row_map = mass->getRowMap();
@@ -2259,9 +2282,9 @@ void SolverManager<Node>::setButcherTableau(const vector<string> & tableau, cons
   Kokkos::deep_copy(tmp2_butcher_b, tmp_butcher_b);
   Kokkos::deep_copy(tmp2_butcher_c, tmp_butcher_c);
   
-  Kokkos::deep_copy(dev_butcher_A, tmp_butcher_A);
-  Kokkos::deep_copy(dev_butcher_b, tmp_butcher_b);
-  Kokkos::deep_copy(dev_butcher_c, tmp_butcher_c);
+  Kokkos::deep_copy(dev_butcher_A, tmp2_butcher_A);
+  Kokkos::deep_copy(dev_butcher_b, tmp2_butcher_b);
+  Kokkos::deep_copy(dev_butcher_c, tmp2_butcher_c);
   
   int newnumstages = tmp_butcher_A.extent(0);
   

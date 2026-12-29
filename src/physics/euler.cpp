@@ -175,6 +175,7 @@ void euler<EvalT>::volumeResidual() {
   Teuchos::TimeMonitor resideval(*volumeResidualFill);
   auto wts = wkset->wts;
   auto res = wkset->res;
+  auto fluxes_vol_ = fluxes_vol;
 
   // The flux storage is (numElem,numip,eqn,dimension)
   
@@ -191,13 +192,14 @@ void euler<EvalT>::volumeResidual() {
       auto drho_dt = wkset->getSolutionField("rho_t");
       auto off = subview(wkset->offsets,rho_num,ALL());
       
+      int rho_num_ = rho_num;
       parallel_for("euler rho volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drho_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rho_num,0)*basis_grad(elem,dof,pt,0) 
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rho_num_,0)*basis_grad(elem,dof,pt,0) 
                 + source_rho(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -212,13 +214,14 @@ void euler<EvalT>::volumeResidual() {
       auto drhoux_dt = wkset->getSolutionField("rhoux_t");
       auto off = subview(wkset->offsets,rhoux_num,ALL());
       
+      int rhoux_num_ = rhoux_num;
       parallel_for("euler rhoux volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drhoux_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rhoux_num,0)*basis_grad(elem,dof,pt,0) 
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rhoux_num_,0)*basis_grad(elem,dof,pt,0) 
                 + source_rhoux(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -233,13 +236,14 @@ void euler<EvalT>::volumeResidual() {
       auto drhoE_dt = wkset->getSolutionField("rhoE_t");
       auto off = subview(wkset->offsets,rhoE_num,ALL());
       
+      int rhoE_num_ = rhoE_num;
       parallel_for("euler rhoE volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drhoE_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rhoE_num,0)*basis_grad(elem,dof,pt,0) 
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rhoE_num_,0)*basis_grad(elem,dof,pt,0) 
                 + source_rhoE(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -260,14 +264,15 @@ void euler<EvalT>::volumeResidual() {
       auto drho_dt = wkset->getSolutionField("rho_t");
       auto off = subview(wkset->offsets,rho_num,ALL());
       
+      int rho_num_ = rho_num;
       parallel_for("euler rho volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drho_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rho_num,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,rho_num,1)*basis_grad(elem,dof,pt,1)
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rho_num_,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,rho_num_,1)*basis_grad(elem,dof,pt,1)
                 + source_rho(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -282,14 +287,15 @@ void euler<EvalT>::volumeResidual() {
       auto drhoux_dt = wkset->getSolutionField("rhoux_t");
       auto off = subview(wkset->offsets,rhoux_num,ALL());
       
+      int rhoux_num_ = rhoux_num;
       parallel_for("euler rhoux volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drhoux_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rhoux_num,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,rhoux_num,1)*basis_grad(elem,dof,pt,1)
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rhoux_num_,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,rhoux_num_,1)*basis_grad(elem,dof,pt,1)
                 + source_rhoux(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -304,14 +310,15 @@ void euler<EvalT>::volumeResidual() {
       auto drhouy_dt = wkset->getSolutionField("rhouy_t");
       auto off = subview(wkset->offsets,rhouy_num,ALL());
       
+      int rhouy_num_ = rhouy_num;
       parallel_for("euler rhouy volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drhouy_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rhouy_num,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,rhouy_num,1)*basis_grad(elem,dof,pt,1)
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rhouy_num_,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,rhouy_num_,1)*basis_grad(elem,dof,pt,1)
                 + source_rhouy(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -326,14 +333,15 @@ void euler<EvalT>::volumeResidual() {
       auto drhoE_dt = wkset->getSolutionField("rhoE_t");
       auto off = subview(wkset->offsets,rhoE_num,ALL());
       
+      int rhoE_num_ = rhoE_num;
       parallel_for("euler rhoE volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drhoE_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rhoE_num,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,rhoE_num,1)*basis_grad(elem,dof,pt,1)
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rhoE_num_,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,rhoE_num_,1)*basis_grad(elem,dof,pt,1)
                 + source_rhoE(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -355,15 +363,16 @@ void euler<EvalT>::volumeResidual() {
       auto drho_dt = wkset->getSolutionField("rho_t");
       auto off = subview(wkset->offsets,rho_num,ALL());
       
+      int rho_num_ = rho_num;
       parallel_for("euler rho volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drho_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rho_num,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,rho_num,1)*basis_grad(elem,dof,pt,1)
-                + fluxes_vol(elem,pt,rho_num,2)*basis_grad(elem,dof,pt,2)
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rho_num_,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,rho_num_,1)*basis_grad(elem,dof,pt,1)
+                + fluxes_vol_(elem,pt,rho_num_,2)*basis_grad(elem,dof,pt,2)
                 + source_rho(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -378,15 +387,16 @@ void euler<EvalT>::volumeResidual() {
       auto drhoux_dt = wkset->getSolutionField("rhoux_t");
       auto off = subview(wkset->offsets,rhoux_num,ALL());
       
+      int rhoux_num_ = rhoux_num;
       parallel_for("euler rhoux volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drhoux_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rhoux_num,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,rhoux_num,1)*basis_grad(elem,dof,pt,1)
-                + fluxes_vol(elem,pt,rhoux_num,2)*basis_grad(elem,dof,pt,2)
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rhoux_num_,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,rhoux_num_,1)*basis_grad(elem,dof,pt,1)
+                + fluxes_vol_(elem,pt,rhoux_num_,2)*basis_grad(elem,dof,pt,2)
                 + source_rhoux(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -401,15 +411,16 @@ void euler<EvalT>::volumeResidual() {
       auto drhouy_dt = wkset->getSolutionField("rhouy_t");
       auto off = subview(wkset->offsets,rhouy_num,ALL());
       
+      int rhouy_num_ = rhouy_num;
       parallel_for("euler rhouy volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drhouy_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rhouy_num,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,rhouy_num,1)*basis_grad(elem,dof,pt,1)
-                + fluxes_vol(elem,pt,rhouy_num,2)*basis_grad(elem,dof,pt,2)
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rhouy_num_,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,rhouy_num_,1)*basis_grad(elem,dof,pt,1)
+                + fluxes_vol_(elem,pt,rhouy_num_,2)*basis_grad(elem,dof,pt,2)
                 + source_rhouy(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -424,15 +435,16 @@ void euler<EvalT>::volumeResidual() {
       auto drhouz_dt = wkset->getSolutionField("rhouz_t");
       auto off = subview(wkset->offsets,rhouz_num,ALL());
       
+      int rhouz_num_ = rhouz_num;
       parallel_for("euler rhouz volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drhouz_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rhouz_num,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,rhouz_num,1)*basis_grad(elem,dof,pt,1)
-                + fluxes_vol(elem,pt,rhouz_num,2)*basis_grad(elem,dof,pt,2)
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rhouz_num_,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,rhouz_num_,1)*basis_grad(elem,dof,pt,1)
+                + fluxes_vol_(elem,pt,rhouz_num_,2)*basis_grad(elem,dof,pt,2)
                 + source_rhouz(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -447,15 +459,16 @@ void euler<EvalT>::volumeResidual() {
       auto drhoE_dt = wkset->getSolutionField("rhoE_t");
       auto off = subview(wkset->offsets,rhoE_num,ALL());
       
+      int rhoE_num_ = rhoE_num;
       parallel_for("euler rhoE volume resid",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += drhoE_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,rhoE_num,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,rhoE_num,1)*basis_grad(elem,dof,pt,1)
-                + fluxes_vol(elem,pt,rhoE_num,2)*basis_grad(elem,dof,pt,2)
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,rhoE_num_,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,rhoE_num_,1)*basis_grad(elem,dof,pt,1)
+                + fluxes_vol_(elem,pt,rhoE_num_,2)*basis_grad(elem,dof,pt,2)
                 + source_rhoE(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -634,10 +647,11 @@ void euler<EvalT>::computeFlux() {
       auto interfaceFlux = wkset->flux;
       auto bound = stab_bound_side;
 
+      int spaceDim_ = spaceDim;
       parallel_for("euler boundary flux copy",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
-        for (int ieqn=0; ieqn<spaceDim+2; ++ieqn) {
+        for (int ieqn=0; ieqn<spaceDim_+2; ++ieqn) {
           for (size_type pt=0; pt<bound.extent(1); ++pt) {
             interfaceFlux(elem,ieqn,pt) = bound(elem,pt,ieqn);
           }
@@ -653,13 +667,14 @@ void euler<EvalT>::computeFlux() {
       auto stab = stab_bound_side;
 
       auto interfaceFlux = wkset->flux;
+      int spaceDim_ = spaceDim;
 
       if (spaceDim == 1) {
 
         parallel_for("euler flux 1D",
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int elem ) {
-          for (int ieqn=0; ieqn<spaceDim+2; ++ieqn) {
+          for (int ieqn=0; ieqn<spaceDim_+2; ++ieqn) {
             for (size_type pt=0; pt<nx.extent(1); ++pt) {
               interfaceFlux(elem,ieqn,pt) = fluxes(elem,pt,ieqn,0)*nx(elem,pt)
                 + stab(elem,pt,ieqn);
@@ -674,7 +689,7 @@ void euler<EvalT>::computeFlux() {
         parallel_for("euler flux 2D",
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int elem ) {
-          for (int ieqn=0; ieqn<spaceDim+2; ++ieqn) {
+          for (int ieqn=0; ieqn<spaceDim_+2; ++ieqn) {
             for (size_type pt=0; pt<nx.extent(1); ++pt) {
               interfaceFlux(elem,ieqn,pt) = fluxes(elem,pt,ieqn,0)*nx(elem,pt)
                 + fluxes(elem,pt,ieqn,1)*ny(elem,pt) + stab(elem,pt,ieqn);
@@ -690,7 +705,7 @@ void euler<EvalT>::computeFlux() {
         parallel_for("euler flux 3D",
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int elem ) {
-          for (int ieqn=0; ieqn<spaceDim+2; ++ieqn) {
+          for (int ieqn=0; ieqn<spaceDim_+2; ++ieqn) {
             for (size_type pt=0; pt<nx.extent(1); ++pt) {
               interfaceFlux(elem,ieqn,pt) = fluxes(elem,pt,ieqn,0)*nx(elem,pt)
                 + fluxes(elem,pt,ieqn,1)*ny(elem,pt) + fluxes(elem,pt,ieqn,2)*nz(elem,pt) 
@@ -776,6 +791,10 @@ void euler<EvalT>::computeInviscidFluxes(const bool & on_side) {
 
   if (spaceDim == 1) {
 
+    int rho_num_ = rho_num;
+    int rhoux_num_ = rhoux_num;
+    int rhoE_num_ = rhoE_num;
+    int p0_num_ = p0_num;
     parallel_for("euler inviscid fluxes 1D",
                  RangePolicy<AssemblyExec>(0,wkset->numElem),
                  MRHYDE_LAMBDA (const int elem ) {
@@ -783,18 +802,18 @@ void euler<EvalT>::computeInviscidFluxes(const bool & on_side) {
 
         // rho equation -- F_x = rhoux
 
-        fluxes(elem,pt,rho_num,0) = rhoux(elem,pt);
+        fluxes(elem,pt,rho_num_,0) = rhoux(elem,pt);
 
         // rhoux equation -- F_x = rhoux**2/rho + p
 
-        fluxes(elem,pt,rhoux_num,0) = 
-          rhoux(elem,pt)*rhoux(elem,pt)/rho(elem,pt) + props(elem,pt,p0_num);
+        fluxes(elem,pt,rhoux_num_,0) = 
+          rhoux(elem,pt)*rhoux(elem,pt)/rho(elem,pt) + props(elem,pt,p0_num_);
 
         // rhoE equation -- F_x = rhoE*rhoux/rho + p * rhoux/rho 
 
-        fluxes(elem,pt,rhoE_num,0) = 
+        fluxes(elem,pt,rhoE_num_,0) = 
           rhoE(elem,pt)*rhoux(elem,pt)/rho(elem,pt) 
-          + props(elem,pt,p0_num)*rhoux(elem,pt)/rho(elem,pt);
+          + props(elem,pt,p0_num_)*rhoux(elem,pt)/rho(elem,pt);
 
       }
     });
@@ -803,6 +822,11 @@ void euler<EvalT>::computeInviscidFluxes(const bool & on_side) {
     // get the second momentum component
     auto rhouy = on_side ? wkset->getSolutionField("aux rhouy") : wkset->getSolutionField("rhouy");
 
+    int rho_num_ = rho_num;
+    int rhoux_num_ = rhoux_num;
+    int rhouy_num_ = rhouy_num;
+    int rhoE_num_ = rhoE_num;
+    int p0_num_ = p0_num;
     parallel_for("euler inviscid fluxes 2D",
                  RangePolicy<AssemblyExec>(0,wkset->numElem),
                  MRHYDE_LAMBDA (const int elem ) {
@@ -810,31 +834,31 @@ void euler<EvalT>::computeInviscidFluxes(const bool & on_side) {
 
         // rho equation -- F_x = rhoux F_y = rhouy
 
-        fluxes(elem,pt,rho_num,0) = rhoux(elem,pt);
-        fluxes(elem,pt,rho_num,1) = rhouy(elem,pt);
+        fluxes(elem,pt,rho_num_,0) = rhoux(elem,pt);
+        fluxes(elem,pt,rho_num_,1) = rhouy(elem,pt);
 
         // rhoux equation -- F_x = rhoux**2/rho + p F_y = rhoux*rhouy/rho
 
-        fluxes(elem,pt,rhoux_num,0) = 
-          rhoux(elem,pt)*rhoux(elem,pt)/rho(elem,pt) + props(elem,pt,p0_num);
-        fluxes(elem,pt,rhoux_num,1) = rhoux(elem,pt)*rhouy(elem,pt)/rho(elem,pt);
+        fluxes(elem,pt,rhoux_num_,0) = 
+          rhoux(elem,pt)*rhoux(elem,pt)/rho(elem,pt) + props(elem,pt,p0_num_);
+        fluxes(elem,pt,rhoux_num_,1) = rhoux(elem,pt)*rhouy(elem,pt)/rho(elem,pt);
 
         // rhouy equation -- F_x = rhoux*rhouy/rho F_y = rhouy**2/rho + p
 
-        fluxes(elem,pt,rhouy_num,0) = 
+        fluxes(elem,pt,rhouy_num_,0) = 
           rhoux(elem,pt)*rhouy(elem,pt)/rho(elem,pt); 
-        fluxes(elem,pt,rhouy_num,1) = 
-          rhouy(elem,pt)*rhouy(elem,pt)/rho(elem,pt) + props(elem,pt,p0_num);
+        fluxes(elem,pt,rhouy_num_,1) = 
+          rhouy(elem,pt)*rhouy(elem,pt)/rho(elem,pt) + props(elem,pt,p0_num_);
 
         // rhoE equation -- F_x = rhoE*rhoux/rho + p * rhoux/rho 
         //                  F_y = rhoE*rhouy/rho + p * rhouy/rho
 
-        fluxes(elem,pt,rhoE_num,0) = 
+        fluxes(elem,pt,rhoE_num_,0) = 
           rhoE(elem,pt)*rhoux(elem,pt)/rho(elem,pt) 
-          + props(elem,pt,p0_num)*rhoux(elem,pt)/rho(elem,pt);
-        fluxes(elem,pt,rhoE_num,1) = 
+          + props(elem,pt,p0_num_)*rhoux(elem,pt)/rho(elem,pt);
+        fluxes(elem,pt,rhoE_num_,1) = 
           rhoE(elem,pt)*rhouy(elem,pt)/rho(elem,pt) 
-          + props(elem,pt,p0_num)*rhouy(elem,pt)/rho(elem,pt);
+          + props(elem,pt,p0_num_)*rhouy(elem,pt)/rho(elem,pt);
 
       }
     });
@@ -845,6 +869,11 @@ void euler<EvalT>::computeInviscidFluxes(const bool & on_side) {
     auto rhouy = on_side ? wkset->getSolutionField("aux rhouy") : wkset->getSolutionField("rhouy");
     auto rhouz = on_side ? wkset->getSolutionField("aux rhouz") : wkset->getSolutionField("rhouz");
 
+    int rho_num_ = rho_num;
+    int rhoux_num_ = rhoux_num;
+    int rhouy_num_ = rhouy_num;
+    int rhoE_num_ = rhoE_num;
+    int p0_num_ = p0_num;
     parallel_for("euler inviscid fluxes 3D",
                  RangePolicy<AssemblyExec>(0,wkset->numElem),
                  MRHYDE_LAMBDA (const int elem ) {
@@ -852,39 +881,39 @@ void euler<EvalT>::computeInviscidFluxes(const bool & on_side) {
 
         // rho equation -- F_x = rhoux F_y = rhouy F_z = rhouz
 
-        fluxes(elem,pt,rho_num,0) = rhoux(elem,pt);
-        fluxes(elem,pt,rho_num,1) = rhouy(elem,pt);
-        fluxes(elem,pt,rho_num,2) = rhouz(elem,pt);
+        fluxes(elem,pt,rho_num_,0) = rhoux(elem,pt);
+        fluxes(elem,pt,rho_num_,1) = rhouy(elem,pt);
+        fluxes(elem,pt,rho_num_,2) = rhouz(elem,pt);
 
         // rhoux equation -- F_x = rhoux**2/rho + p F_y = rhoux*rhouy/rho F_z rhoux*rhouz/rho
 
-        fluxes(elem,pt,rhoux_num,0) = 
-          rhoux(elem,pt)*rhoux(elem,pt)/rho(elem,pt) + props(elem,pt,p0_num);
-        fluxes(elem,pt,rhoux_num,1) = rhoux(elem,pt)*rhouy(elem,pt)/rho(elem,pt);
-        fluxes(elem,pt,rhoux_num,2) = rhoux(elem,pt)*rhouz(elem,pt)/rho(elem,pt);
+        fluxes(elem,pt,rhoux_num_,0) = 
+          rhoux(elem,pt)*rhoux(elem,pt)/rho(elem,pt) + props(elem,pt,p0_num_);
+        fluxes(elem,pt,rhoux_num_,1) = rhoux(elem,pt)*rhouy(elem,pt)/rho(elem,pt);
+        fluxes(elem,pt,rhoux_num_,2) = rhoux(elem,pt)*rhouz(elem,pt)/rho(elem,pt);
 
         // rhouy equation -- F_x = rhoux*rhouy/rho F_y = rhouy**2/rho + p F_z = rhouy*rhouz/rho
 
-        fluxes(elem,pt,rhouy_num,0) = 
+        fluxes(elem,pt,rhouy_num_,0) = 
           rhoux(elem,pt)*rhouy(elem,pt)/rho(elem,pt); 
-        fluxes(elem,pt,rhouy_num,1) = 
-          rhouy(elem,pt)*rhouy(elem,pt)/rho(elem,pt) + props(elem,pt,p0_num);
-        fluxes(elem,pt,rhouy_num,2) = 
+        fluxes(elem,pt,rhouy_num_,1) = 
+          rhouy(elem,pt)*rhouy(elem,pt)/rho(elem,pt) + props(elem,pt,p0_num_);
+        fluxes(elem,pt,rhouy_num_,2) = 
           rhouy(elem,pt)*rhouz(elem,pt)/rho(elem,pt); 
 
         // rhoE equation -- F_x = rhoE*rhoux/rho + p * rhoux/rho 
         //                  F_y = rhoE*rhouy/rho + p * rhouy/rho
         //                  F_z = rhoE*rhouz/rho + p * rhouz/rho
 
-        fluxes(elem,pt,rhoE_num,0) = 
+        fluxes(elem,pt,rhoE_num_,0) = 
           rhoE(elem,pt)*rhoux(elem,pt)/rho(elem,pt) 
-          + props(elem,pt,p0_num)*rhoux(elem,pt)/rho(elem,pt);
-        fluxes(elem,pt,rhoE_num,1) = 
+          + props(elem,pt,p0_num_)*rhoux(elem,pt)/rho(elem,pt);
+        fluxes(elem,pt,rhoE_num_,1) = 
           rhoE(elem,pt)*rhouy(elem,pt)/rho(elem,pt) 
-          + props(elem,pt,p0_num)*rhouy(elem,pt)/rho(elem,pt); 
-        fluxes(elem,pt,rhoE_num,2) = 
+          + props(elem,pt,p0_num_)*rhouy(elem,pt)/rho(elem,pt); 
+        fluxes(elem,pt,rhoE_num_,2) = 
           rhoE(elem,pt)*rhouz(elem,pt)/rho(elem,pt) 
-          + props(elem,pt,p0_num)*rhouz(elem,pt)/rho(elem,pt); 
+          + props(elem,pt,p0_num_)*rhouz(elem,pt)/rho(elem,pt); 
 
       }
 
@@ -925,12 +954,19 @@ void euler<EvalT>::computeThermoProps(const bool & on_side)
                       wkset->getSolutionField("rhouz");
   }
 
+  auto modelparams_ = modelparams;
+  int gamma_mp_num_ = gamma_mp_num;
+  int MRef_mp_num_ = MRef_mp_num;
+  int p0_num_ = p0_num;
+  int spaceDim_ = spaceDim;
+  int T_num_ = T_num;
+  int a_num_ = a_num;
   parallel_for("euler thermo props",
                RangePolicy<AssemblyExec>(0,wkset->numElem),
                MRHYDE_LAMBDA (const int elem ) {
 
-    ScalarT gamma = modelparams(gamma_mp_num); 
-    ScalarT MachNum = modelparams(MRef_mp_num);
+    ScalarT gamma = modelparams_(gamma_mp_num_); 
+    ScalarT MachNum = modelparams_(MRef_mp_num_);
 
     for (size_type pt=0; pt<props.extent(1); ++pt) {
 
@@ -942,19 +978,19 @@ void euler<EvalT>::computeThermoProps(const bool & on_side)
 
       // TODO SEE ABOVE !!
 
-      props(elem,pt,p0_num) = (gamma - 1.)*(rhoE(elem,pt) - .5*rhoux(elem,pt)*rhoux(elem,pt)/rho(elem,pt));
+      props(elem,pt,p0_num_) = (gamma - 1.)*(rhoE(elem,pt) - .5*rhoux(elem,pt)*rhoux(elem,pt)/rho(elem,pt));
 
-      if (spaceDim > 1) {
-        props(elem,pt,p0_num) += (gamma - 1.)*(-.5*rhouy(elem,pt)*rhouy(elem,pt)/rho(elem,pt));
+      if (spaceDim_ > 1) {
+        props(elem,pt,p0_num_) += (gamma - 1.)*(-.5*rhouy(elem,pt)*rhouy(elem,pt)/rho(elem,pt));
       }
-      if (spaceDim > 2) {
-        props(elem,pt,p0_num) += (gamma - 1.)*(-.5*rhouz(elem,pt)*rhouz(elem,pt)/rho(elem,pt));
+      if (spaceDim_ > 2) {
+        props(elem,pt,p0_num_) += (gamma - 1.)*(-.5*rhouz(elem,pt)*rhouz(elem,pt)/rho(elem,pt));
       }
 
       // pressure done
 
-      props(elem,pt,T_num) = gamma*MachNum*MachNum*props(elem,pt,p0_num)/rho(elem,pt);
-      props(elem,pt,a_num) = sqrt(props(elem,pt,T_num))/MachNum;
+      props(elem,pt,T_num_) = gamma*MachNum*MachNum*props(elem,pt,p0_num_)/rho(elem,pt);
+      props(elem,pt,a_num_) = sqrt(props(elem,pt,T_num_))/MachNum;
 
     }
   });

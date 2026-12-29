@@ -28,7 +28,7 @@ void AssemblyManager<Node>::getWeightedMass(const size_t & set,
     use_atomics_ = true;
   }
   bool compute_matrix = true;
-  if (lump_mass || matrix_free) {
+  if (lump_mass || matrix_free || mass.is_null()) {
     compute_matrix = false;
   }
   bool use_jacobi = true;
@@ -785,16 +785,20 @@ void AssemblyManager<Node>::applyMassMatrixFree(const size_t & set, const vector
                 for (int i=0; i<numDOF(var); i++ ) {
                   LO localrow = offsets(var,i);
                   LO globalrow = cLIDs(elem,localrow);
+                  ScalarT rowsum = 0.0;
                   for (size_type k=0; k<nnz(eindex,localrow); k++ ) {
                     LO localcol = offsets(var,local_columns(eindex,localrow,k));
                     LO globalcol = cLIDs(elem,localcol);
                     ScalarT matrixval = fac*values(eindex,localrow,k);
                     if (use_atomics_) {
-                      Kokkos::atomic_add(&(y_slice(globalrow)), matrixval*x_slice(globalcol));
+                      rowsum += matrixval*x_slice(globalcol);
                     }
                     else {
                       y_slice(globalrow) += matrixval*x_slice(globalcol);
                     }
+                  }
+                  if (use_atomics_) {
+                    Kokkos::atomic_add(&(y_slice(globalrow)), rowsum);
                   }
                   
                 }
@@ -814,19 +818,40 @@ void AssemblyManager<Node>::applyMassMatrixFree(const size_t & set, const vector
               // Old code that assumed dense data structures
               for (size_type var=0; var<numDOF.extent(0); var++) {
                 ScalarT fac = ((int)var == lvar) ? 1.0 + lwts(elem) : 1.0;
+                int nvar = numDOF(var);
+                if (use_atomics_ && nvar > 12 && nvar <= 64) {
+                  // 13 to 64 basis functions on the atomic path: read the element's x values once rather than once per row
+                  ScalarT xe[64];
+                  for (int j=0; j<nvar; j++ ) {
+                    xe[j] = x_slice(cLIDs(elem,offsets(var,j)));
+                  }
+                  for (int i=0; i<nvar; i++ ) {
+                    LO localrow = offsets(var,i);
+                    ScalarT rowsum = 0.0;
+                    for (int j=0; j<nvar; j++ ) {
+                      rowsum += fac*curr_mass(eindex,localrow,offsets(var,j))*xe[j];
+                    }
+                    Kokkos::atomic_add(&(y_slice(cLIDs(elem,localrow))), rowsum);
+                  }
+                  continue;
+                }
                 for (int i=0; i<numDOF(var); i++ ) {
                   LO localrow = offsets(var,i);
                   LO globalrow = cLIDs(elem,localrow);
+                  ScalarT rowsum = 0.0;
                   for (int j=0; j<numDOF(var); j++ ) {
                     LO localcol = offsets(var,j);
                     LO globalcol = cLIDs(elem,localcol);
                     ScalarT matrixval = fac*curr_mass(eindex,localrow,localcol);
                     if (use_atomics_) {
-                      Kokkos::atomic_add(&(y_slice(globalrow)), matrixval*x_slice(globalcol));
+                      rowsum += matrixval*x_slice(globalcol);
                     }
                     else {
                       y_slice(globalrow) += matrixval*x_slice(globalcol);
                     }
+                  }
+                  if (use_atomics_) {
+                    Kokkos::atomic_add(&(y_slice(globalrow)), rowsum);
                   }
                 }
               }
@@ -841,17 +866,36 @@ void AssemblyManager<Node>::applyMassMatrixFree(const size_t & set, const vector
                        MRHYDE_LAMBDA (const size_type elem ) {
             for (size_type var=0; var<numDOF.extent(0); var++) {
               ScalarT fac = ((int)var == lvar) ? 1.0 + lwts(elem) : 1.0;
+              int nvar = numDOF(var);
+              if (use_atomics_ && nvar > 12 && nvar <= 64) {
+                ScalarT xe[64];
+                for (int j=0; j<nvar; j++ ) {
+                  xe[j] = x_slice(cLIDs(elem,offsets(var,j)));
+                }
+                for (int i=0; i<nvar; i++ ) {
+                  ScalarT rowsum = 0.0;
+                  for (int j=0; j<nvar; j++ ) {
+                    rowsum += fac*curr_mass(elem,offsets(var,i),offsets(var,j))*xe[j];
+                  }
+                  Kokkos::atomic_add(&(y_slice(cLIDs(elem,offsets(var,i)))), rowsum);
+                }
+                continue;
+              }
               for (int i=0; i<numDOF(var); i++ ) {
+                ScalarT rowsum = 0.0;
                 for (int j=0; j<numDOF(var); j++ ) {
                   LO indi = cLIDs(elem,offsets(var,i));
                   LO indj = cLIDs(elem,offsets(var,j));
                   ScalarT matrixval = fac*curr_mass(elem,offsets(var,i),offsets(var,j));
                   if (use_atomics_) {
-                    Kokkos::atomic_add(&(y_slice(indi)), matrixval*x_slice(indj));
+                    rowsum += matrixval*x_slice(indj);
                   }
                   else {
                     y_slice(indi) += matrixval*x_slice(indj);
                   }
+                }
+                if (use_atomics_) {
+                  Kokkos::atomic_add(&(y_slice(cLIDs(elem,offsets(var,i)))), rowsum);
                 }
               }
             }

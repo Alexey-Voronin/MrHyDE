@@ -122,7 +122,7 @@ namespace MrHyDE {
     // This should ONLY be used if the decompressed view is temporary
 
     KOKKOS_INLINE_FUNCTION
-    size_type extent(const size_type & dim) const {
+    size_t extent(const size_type & dim) const {
       if (dim==0) {
         if (have_key_) {
           return key_.extent(dim);

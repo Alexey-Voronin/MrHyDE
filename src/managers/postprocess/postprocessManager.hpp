@@ -798,6 +798,12 @@ public:
   vector<ScalarT> weighted_norms; ///< Weighted norms used for error or misfit.
   vector<vector_RCP> norm_wts; ///< Weight vectors for norm computations.
   vector_RCP reg_grad_over, reg_grad_owned; ///< Work vectors reused by addRegularizationGradParam.
+  vector<vector_RCP> energy_grad_over, energy_grad_owned; ///< Work vectors per set reused by addEnergyObjectiveGradState.
+  vector_RCP control_tr_over; ///< Work vector reused by computeControlTranspose.
+  Kokkos::View<ScalarT[1],AssemblyDevice> objective_sum; ///< Per-group objective sum reused by computeObjective.
+  Kokkos::View<ScalarT[1],AssemblyDevice>::host_mirror_type objective_sum_host; ///< Host copy of objective_sum.
+  View_Sc2 objective_regvals; ///< Weighted regularization values reused by computeObjective.
+  View_Sc2::host_mirror_type objective_regvals_host; ///< Host copy of objective_regvals.
   vector<vector<View_Sc3>> reg_elem_mats; ///< Regularization element matrices per objective and group (addRegularizationGradParam).
   bool have_reg_elem_mats = false; ///< Whether reg_elem_mats has been built.
   bool explicit_forms_checked = false; ///< Whether checkExplicitForms has run.

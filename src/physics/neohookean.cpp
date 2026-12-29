@@ -316,6 +316,7 @@ void neohookean<EvalT>::boundaryResidual() {
     
     this->computeStress(lambda_side, mu_side, true);
     auto stress = stress_side;
+    auto modelparams_ = modelparams;
     
     if (spaceDim == 1) {
       int dx_basis = wkset->usebasis[dx_num];
@@ -340,7 +341,7 @@ void neohookean<EvalT>::boundaryResidual() {
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int e ) {
           for (size_type k=0; k<basis.extent(2); k++ ) {
-            EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+            EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
             EvalT deltadx = dx(e,k) - source_dx(e,k);
             for (size_type i=0; i<basis.extent(1); i++ ) {
               res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0))*wts(e,k);
@@ -355,7 +356,7 @@ void neohookean<EvalT>::boundaryResidual() {
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int e ) {
           for (size_type k=0; k<basis.extent(2); k++ ) {
-            EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+            EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
             EvalT deltadx = dx(e,k) - lambdax(e,k);
             for (size_type i=0; i<basis.extent(1); i++ ) {
               res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0))*wts(e,k);
@@ -392,7 +393,7 @@ void neohookean<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - source_dx(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
                 res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0))*wts(e,k);
@@ -407,7 +408,7 @@ void neohookean<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - lambdax(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
                 res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0))*wts(e,k);
@@ -440,7 +441,7 @@ void neohookean<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltady = dy(e,k) - source_dy(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
                 res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0))*wts(e,k);
@@ -455,7 +456,7 @@ void neohookean<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltady = dy(e,k) - lambday(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
                 res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0))*wts(e,k);
@@ -494,7 +495,7 @@ void neohookean<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - source_dx(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
                 res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k) - stress(e,k,0,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0))*wts(e,k);
@@ -509,7 +510,7 @@ void neohookean<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - lambdax(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
                 res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k) - stress(e,k,0,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0))*wts(e,k);
@@ -542,7 +543,7 @@ void neohookean<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltady = dy(e,k) - source_dy(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
                 res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k) - stress(e,k,1,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0))*wts(e,k);
@@ -557,7 +558,7 @@ void neohookean<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltady = dy(e,k) - lambday(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
                 res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k) - stress(e,k,1,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0))*wts(e,k);
@@ -590,7 +591,7 @@ void neohookean<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadz = dz(e,k) - source_dz(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
                 res(e,off(i)) += ((-stress(e,k,2,0)*nx(e,k) - stress(e,k,2,1)*ny(e,k) - stress(e,k,2,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadz*basis(e,i,k,0))*wts(e,k);
@@ -605,7 +606,7 @@ void neohookean<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadz = dz(e,k) - lambdaz(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
                 res(e,off(i)) += ((-stress(e,k,2,0)*nx(e,k) - stress(e,k,2,1)*ny(e,k) - stress(e,k,2,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadz*basis(e,i,k,0))*wts(e,k);
@@ -652,6 +653,8 @@ void neohookean<EvalT>::computeFlux() {
     Teuchos::TimeMonitor localtime(*fluxFill);
     
     this->computeStress(lambda_side, mu_side, true);
+    auto modelparams_ = modelparams;
+    auto stress_side_ = stress_side;
     
     if (spaceDim == 1) {
       auto nx = wkset->getScalarField("n[x]");
@@ -669,8 +672,8 @@ void neohookean<EvalT>::computeFlux() {
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int e ) {
         for (size_type k=0; k<flux_x.extent(1); k++) {
-          EvalT penalty = modelparams(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
-          flux_x(e,k) = 1.0*stress_side(e,k,0,0)*nx(e,k) + penalty*(source_dx(e,k)-dx(e,k));
+          EvalT penalty = modelparams_(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
+          flux_x(e,k) = 1.0*stress_side_(e,k,0,0)*nx(e,k) + penalty*(source_dx(e,k)-dx(e,k));
         }
       });
     }
@@ -700,9 +703,9 @@ void neohookean<EvalT>::computeFlux() {
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int e ) {
         for (size_type k=0; k<flux_x.extent(1); k++) {
-          EvalT penalty = modelparams(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
-          flux_x(e,k) = 1.0*(stress_side(e,k,0,0)*nx(e,k) + stress_side(e,k,0,1)*ny(e,k)) + penalty*(source_dx(e,k)-dx(e,k));
-          flux_y(e,k) = 1.0*(stress_side(e,k,1,0)*nx(e,k) + stress_side(e,k,1,1)*ny(e,k)) + penalty*(source_dy(e,k)-dy(e,k));
+          EvalT penalty = modelparams_(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
+          flux_x(e,k) = 1.0*(stress_side_(e,k,0,0)*nx(e,k) + stress_side_(e,k,0,1)*ny(e,k)) + penalty*(source_dx(e,k)-dx(e,k));
+          flux_y(e,k) = 1.0*(stress_side_(e,k,1,0)*nx(e,k) + stress_side_(e,k,1,1)*ny(e,k)) + penalty*(source_dy(e,k)-dy(e,k));
         }
       });
     }
@@ -750,8 +753,8 @@ void neohookean<EvalT>::computeFlux() {
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int e ) {
           for (size_type k=0; k<flux_x.extent(1); k++) {
-            EvalT penalty = modelparams(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
-            flux_x(e,k) = 1.0*(stress_side(e,k,0,0)*nx(e,k) + stress_side(e,k,0,1)*ny(e,k) + stress_side(e,k,0,2)*nz(e,k)) + penalty*(source_dx(e,k)-dx(e,k));
+            EvalT penalty = modelparams_(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
+            flux_x(e,k) = 1.0*(stress_side_(e,k,0,0)*nx(e,k) + stress_side_(e,k,0,1)*ny(e,k) + stress_side_(e,k,0,2)*nz(e,k)) + penalty*(source_dx(e,k)-dx(e,k));
           }
         });
       }
@@ -761,8 +764,8 @@ void neohookean<EvalT>::computeFlux() {
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int e ) {
           for (size_type k=0; k<flux_y.extent(1); k++) {
-            EvalT penalty = modelparams(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
-            flux_y(e,k) = 1.0*(stress_side(e,k,1,0)*nx(e,k) + stress_side(e,k,1,1)*ny(e,k) + stress_side(e,k,1,2)*nz(e,k)) + penalty*(source_dy(e,k)-dy(e,k));
+            EvalT penalty = modelparams_(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
+            flux_y(e,k) = 1.0*(stress_side_(e,k,1,0)*nx(e,k) + stress_side_(e,k,1,1)*ny(e,k) + stress_side_(e,k,1,2)*nz(e,k)) + penalty*(source_dy(e,k)-dy(e,k));
           }
         });
       }
@@ -772,8 +775,8 @@ void neohookean<EvalT>::computeFlux() {
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int e ) {
           for (size_type k=0; k<flux_z.extent(1); k++) {
-            EvalT penalty = modelparams(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
-            flux_z(e,k) = 1.0*(stress_side(e,k,2,0)*nx(e,k) + stress_side(e,k,2,1)*ny(e,k) + stress_side(e,k,2,2)*nz(e,k)) + penalty*(source_dz(e,k)-dz(e,k));
+            EvalT penalty = modelparams_(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
+            flux_z(e,k) = 1.0*(stress_side_(e,k,2,0)*nx(e,k) + stress_side_(e,k,2,1)*ny(e,k) + stress_side_(e,k,2,2)*nz(e,k)) + penalty*(source_dz(e,k)-dz(e,k));
           }
         });
       }

@@ -204,13 +204,23 @@ void SolverManager<Node>::explicitLinearResidual(const size_t & set, vector_RCP 
 
   assembler->updatePhysicsSet(set);
 
+  // Kept across calls: on a GPU each allocation fences the device
   vector_RCP pzero;
   if (params->num_discretized_params > 0) {
-    pzero = linalg->getNewOverlappedParamVector();
+    if (explicitLinParamZero.is_null()) {
+      explicitLinParamZero = linalg->getNewOverlappedParamVector();
+    }
+    pzero = explicitLinParamZero;
     pzero->putScalar(0.0);
   }
   else {
     pzero = params->getDiscretizedParamsOver();
+  }
+  if (explicitLinRes.size() <= set) {
+    explicitLinRes.resize(set+1);
+  }
+  if (explicitLinRes[set].is_null()) {
+    explicitLinRes[set] = linalg->getNewOverlappedVector(set);
   }
 
   auto evalRes = [&](vector_RCP & u0, vector_RCP & u1, vector_RCP & pvec, vector_RCP & out) {
@@ -219,7 +229,7 @@ void SolverManager<Node>::explicitLinearResidual(const size_t & set, vector_RCP 
     vector<vector_RCP> lstage = {lsol[set]};
     vector<vector_RCP> lprev = {lsol[set]};
     vector<vector_RCP> zero_vec;
-    vector_RCP res_over = linalg->getNewOverlappedVector(set);
+    vector_RCP res_over = explicitLinRes[set];
     res_over->putScalar(0.0);
     matrix_RCP J_over;
     assembler->assembleRes(set, 0, lsol, lstage, lprev, zero_vec, zero_vec, zero_vec,

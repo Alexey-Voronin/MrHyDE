@@ -137,6 +137,8 @@ void induction<EvalT>::volumeResidual() {
     auto off_By = subview(wkset->offsets,By_num,ALL());
     auto off_Bz = subview(wkset->offsets,Bz_num,ALL());
     auto off_psi = subview(wkset->offsets,psi_num,ALL());
+    bool include_resistive_ = include_resistive;
+    bool include_Hall_ = include_Hall;
     
     parallel_for("MHD Bx volume resid",
                  RangePolicy<AssemblyExec>(0,wkset->numElem),
@@ -180,7 +182,7 @@ void induction<EvalT>::volumeResidual() {
           }
         }
         
-        if (include_resistive) {
+        if (include_resistive_) {
           { // Bx equation
             EvalT Fx = eta(elem,pt)/mu0(elem,pt)*dBx_dx(elem,pt)*wts(elem,pt);
             EvalT Fy = eta(elem,pt)/mu0(elem,pt)*dBx_dy(elem,pt)*wts(elem,pt);
@@ -209,7 +211,7 @@ void induction<EvalT>::volumeResidual() {
           
         }
         
-        if (include_Hall) {
+        if (include_Hall_) {
           EvalT Jx = 1/mu0(elem,pt)*(dBz_dy(elem,pt) - dBy_dz(elem,pt));
           EvalT Jy = 1/mu0(elem,pt)*(dBx_dz(elem,pt) - dBz_dx(elem,pt));
           EvalT Jz = 1/mu0(elem,pt)*(dBy_dx(elem,pt) - dBx_dy(elem,pt));

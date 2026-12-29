@@ -445,6 +445,9 @@ void AssemblyManager<Node>::importMeshData() {
         auto centers = mesh->getElementCenters(nodes, groups[block][grp]->group_data->cell_topo);
         auto centers_host = create_mirror_view(centers);
         deep_copy(centers_host,centers);
+        // Filled on the host, then copied: the group data lives on the assembly device
+        auto data_host = create_mirror_view(groups[block][grp]->data);
+        deep_copy(data_host,groups[block][grp]->data);
         
         for (int c=0; c<numElem; c++) {
           ScalarT distance = 0.0;
@@ -455,7 +458,7 @@ void AssemblyManager<Node>::importMeshData() {
           
           Kokkos::View<ScalarT**,HostDevice> cdata = mesh_data->getData(cnode);
           for (size_type i=0; i<cdata.extent(1); i++) {
-            groups[block][grp]->data(c,i) = cdata(0,i);
+            data_host(c,i) = cdata(0,i);
           }
           groups[block][grp]->group_data->have_extra_data = true;
           groups[block][grp]->group_data->have_rotation = mesh->have_rotations;
@@ -465,6 +468,7 @@ void AssemblyManager<Node>::importMeshData() {
           groups[block][grp]->data_seedindex[c] = cnode % 100;
           groups[block][grp]->data_distance[c] = distance;
         }
+        deep_copy(groups[block][grp]->data,data_host);
       }
     }
     
@@ -476,6 +480,8 @@ void AssemblyManager<Node>::importMeshData() {
         auto centers = mesh->getElementCenters(nodes, boundary_groups[block][grp]->group_data->cell_topo);
         auto centers_host = create_mirror_view(centers);
         deep_copy(centers_host,centers);
+        auto data_host = create_mirror_view(boundary_groups[block][grp]->data);
+        deep_copy(data_host,boundary_groups[block][grp]->data);
         
         for (int c=0; c<numElem; c++) {
           ScalarT distance = 0.0;
@@ -484,7 +490,7 @@ void AssemblyManager<Node>::importMeshData() {
                                                       centers_host(c,2), distance);
           Kokkos::View<ScalarT**,HostDevice> cdata = mesh_data->getData(cnode);
           for (size_type i=0; i<cdata.extent(1); i++) {
-            boundary_groups[block][grp]->data(c,i) = cdata(0,i);
+            data_host(c,i) = cdata(0,i);
           }
           boundary_groups[block][grp]->group_data->have_extra_data = true;
           boundary_groups[block][grp]->group_data->have_rotation = mesh->have_rotations;
@@ -494,6 +500,7 @@ void AssemblyManager<Node>::importMeshData() {
           boundary_groups[block][grp]->data_seedindex[c] = cnode % 100;
           boundary_groups[block][grp]->data_distance[c] = distance;
         }
+        deep_copy(boundary_groups[block][grp]->data,data_host);
       }
     }
   }
@@ -509,11 +516,12 @@ void AssemblyManager<Node>::importMeshData() {
         auto centers = mesh->getElementCenters(nodes, groups[block][grp]->group_data->cell_topo);
         
         Kokkos::View<ScalarT*, AssemblyDevice> distance("distance",numElem);
-        Kokkos::View<int*, HostDevice> cnode("cnode",numElem);
+        Kokkos::View<int*, CompadreDevice> cnode("cnode",numElem);
         
         mesh_data->findClosestPoint(centers,cnode,distance);
         
         auto distance_mirror = Kokkos::create_mirror_view(distance);
+        Kokkos::deep_copy(distance_mirror, distance);
         auto data_mirror = Kokkos::create_mirror_view(groups[block][grp]->data);
 
         for (int c=0; c<numElem; c++) {
@@ -544,11 +552,12 @@ void AssemblyManager<Node>::importMeshData() {
         auto centers = mesh->getElementCenters(nodes, boundary_groups[block][grp]->group_data->cell_topo);
         
         Kokkos::View<ScalarT*, AssemblyDevice> distance("distance",numElem);
-        Kokkos::View<int*, HostDevice> cnode("cnode",numElem);
+        Kokkos::View<int*, CompadreDevice> cnode("cnode",numElem);
         
         mesh_data->findClosestPoint(centers,cnode,distance);
 
         auto distance_mirror = Kokkos::create_mirror_view(distance);
+        Kokkos::deep_copy(distance_mirror, distance);
         auto data_mirror = Kokkos::create_mirror_view(boundary_groups[block][grp]->data);
         
         for (int c=0; c<numElem; c++) {
@@ -647,7 +656,7 @@ void AssemblyManager<Node>::importQuadratureData() {
       }
       Kokkos::deep_copy(qpts, qpts_mirror);
       Kokkos::View<ScalarT*, AssemblyDevice> distance("distance", numElem*numip);
-      Kokkos::View<int*, HostDevice> cnode("cnode", numElem*numip);
+      Kokkos::View<int*, CompadreDevice> cnode("cnode", numElem*numip);
       
       qpt_data->findClosestPoint(qpts,cnode,distance);
       
@@ -916,6 +925,11 @@ void AssemblyManager<Node>::importNewMicrostructure(int & randSeed, View_Sc2 see
   ////////////////////////////////////////////////////////////////////////////////
   
   auto centers = mesh->getElementCenters(totalNodes, groups[0][0]->group_data->cell_topo);
+  // The seed search and the data fill run on the host; centers, seeds and group data live on the assembly device
+  auto centers_host = create_mirror_view(centers);
+  deep_copy(centers_host,centers);
+  auto seeds_host = create_mirror_view(seeds);
+  deep_copy(seeds_host,seeds);
   
   ////////////////////////////////////////////////////////////////////////////////
   // Find the closest seeds
@@ -931,7 +945,7 @@ void AssemblyManager<Node>::importNewMicrostructure(int & randSeed, View_Sc2 see
     for (size_t seed=0; seed<num_seeds; ++seed) {
       ScalarT dist = 0.0;
       for (size_t dim=0; dim<centers.extent(1); dim++) {
-        dist += (centers(elem,dim) - seeds(seed,dim))*(centers(elem,dim) - seeds(seed,dim));
+        dist += (centers_host(elem,dim) - seeds_host(seed,dim))*(centers_host(elem,dim) - seeds_host(seed,dim));
       }
       dist = std::sqrt(dist);
       if (dist < distance(elem)) {
@@ -950,6 +964,8 @@ void AssemblyManager<Node>::importNewMicrostructure(int & randSeed, View_Sc2 see
   for (size_t block=0; block<groups.size(); ++block) {
     for (size_t grp=0; grp<groups[block].size(); ++grp) {
       int numElem = groups[block][grp]->numElem;
+      auto data_host = create_mirror_view(groups[block][grp]->data);
+      deep_copy(data_host,groups[block][grp]->data);
       
       for (int c=0; c<numElem; c++) {
         
@@ -957,7 +973,7 @@ void AssemblyManager<Node>::importNewMicrostructure(int & randSeed, View_Sc2 see
         prog++;
         
         for (int i=0; i<9; i++) {
-          groups[block][grp]->data(c,i) = rotation_data(cpt,i);//rotation_data(cnode(c),i);
+          data_host(c,i) = rotation_data(cpt,i);//rotation_data(cnode(c),i);
         }
         
         groups[block][grp]->group_data->have_rotation = true;
@@ -968,6 +984,7 @@ void AssemblyManager<Node>::importNewMicrostructure(int & randSeed, View_Sc2 see
         groups[block][grp]->data_distance[c] = distance(cpt);//distance(c);
         //cout << cpt << "  " << distance(cpt) << endl;
       }
+      deep_copy(groups[block][grp]->data,data_host);
     }
     
   }

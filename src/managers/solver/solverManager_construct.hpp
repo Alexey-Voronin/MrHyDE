@@ -89,6 +89,8 @@ Comm(Comm_), settings(settings_), mesh(mesh_), disc(disc_), physics(physics_), a
   
   // Explicit integration mode - may disable some features
   fully_explicit = settings->sublist("Solver").get<bool>("fully explicit",false);
+  // Explicit steps reuse their work vectors; an allocation per step synchronizes a GPU
+  store_vectors = fully_explicit;
   this->parseTrajectoryCheckpointing();
   // Second-order E/B split (set 0 = {E}, set 1 = {B}, both FWE): the E set gets the source at
   // t_n + dt/2 (FWE-midpoint) and the averaged loss, unless the deck sets them itself

@@ -82,11 +82,11 @@ namespace MrHyDE {
     // ========================================================================================
     // compute tau: SUPG stabilization parameter
     // ========================================================================================
-    KOKKOS_FUNCTION EvalT computeTau(
+    KOKKOS_FUNCTION static EvalT computeTau(
       const EvalT & xvl,
       const EvalT & yvl,
       const ScalarT & h
-    ) const;
+    );
 
     // ========================================================================================
     // used to save computed fields

@@ -109,10 +109,11 @@ void Group::addPhaseNodes(DRV phase_nodes_) {
   disc->getPhaseOrientations(phase_orientation);
   
   phase_localElemID = Kokkos::View<LO*,AssemblyDevice>("local phase elements",phase_numElem);
+  auto phase_localElemID_ = phase_localElemID;
   parallel_for("bcell hsize",
                RangePolicy<AssemblyExec>(0,phase_numElem),
                MRHYDE_LAMBDA (const int e ) {
-    phase_localElemID(e) = e;
+    phase_localElemID_(e) = e;
   });
 }
 
@@ -146,18 +147,20 @@ void Group::computeFaceSize() {
 void Group::initializeBasisIndex() {
 
   basis_index = Kokkos::View<LO*,AssemblyDevice>("basis index",numElem);
+  auto basis_index_ = basis_index;
   parallel_for("compute hsize",
                RangePolicy<AssemblyExec>(0,basis_index.extent(0)),
                MRHYDE_LAMBDA (const int e ) {
-    basis_index(e) = e;
+    basis_index_(e) = e;
   });
   
   if (group_data->phase_dimension > 0) {
     phase_basis_index = Kokkos::View<LO*,AssemblyDevice>("basis index", phase_numElem);
+    auto phase_basis_index_ = phase_basis_index;
     parallel_for("compute hsize",
                  RangePolicy<AssemblyExec>(0,phase_basis_index.extent(0)),
                  MRHYDE_LAMBDA (const int e ) {
-      phase_basis_index(e) = e;
+      phase_basis_index_(e) = e;
     });
   }
 }
@@ -384,7 +387,9 @@ void Group::createHostLIDs() {
   LIDs_host = vector<LIDView_host>(LIDs.size());
   for (size_t set=0; set<LIDs.size(); ++set) {
     if (data_avail) {
+#if !defined(MrHyDE_ASSEMBLYSPACE_CUDA)
       LIDs_host[set] = LIDs[set];
+#endif
     }
     else {
       auto LIDs_tmp = create_mirror_view(LIDs[set]);
@@ -400,7 +405,9 @@ void Group::createHostLIDs() {
     phase_LIDs_host = vector<LIDView_host>(phase_LIDs.size());
     for (size_t set=0; set<LIDs.size(); ++set) {
       if (data_avail) {
+#if !defined(MrHyDE_ASSEMBLYSPACE_CUDA)
         phase_LIDs_host[set] = phase_LIDs[set];
+#endif
       }
       else {
         auto LIDs_tmp = create_mirror_view(phase_LIDs[set]);
@@ -423,7 +430,8 @@ void Group::setParams(LIDView paramLIDs_) {
   
   paramLIDs = paramLIDs_;
   paramLIDs_host = LIDView_host("param LIDs on host", paramLIDs.extent(0), paramLIDs.extent(1));//create_mirror_view(paramLIDs);
-  deep_copy(paramLIDs_host, paramLIDs);
+  // A CUDA LIDView is LayoutLeft: copy to its host mirror first, then change layout on the host
+  deep_copy(paramLIDs_host, Kokkos::create_mirror_view_and_copy(HostMem(), paramLIDs));
   
 }
 
@@ -1061,12 +1069,13 @@ vector<View_Sc2> Group::getTensorIntegrationPts() {
     if (ip.size() > 0) { // x component
       View_Sc2 pts = View_Sc2("temp pts",numElem, numip*phase_numElem*phase_numip);
       View_Sc2 xpts = space_pts[0];
+      int phase_numElem_ = phase_numElem;
       parallel_for("grp pts decompress",
                    RangePolicy<AssemblyExec>(0,numElem),
                    MRHYDE_LAMBDA (const size_type elem ) {
         size_t prog = 0;
         for (size_type pt=0; pt<xpts.extent(1); ++pt) {
-          for (size_type pelem=0; pelem<phase_numElem; ++pelem) {
+          for (size_type pelem=0; pelem<phase_numElem_; ++pelem) {
             for (size_type pip=0; pip<phase_numip; ++pip) {
               pts(elem,prog) = xpts(elem,pt);
               prog++;
@@ -1084,12 +1093,13 @@ vector<View_Sc2> Group::getTensorIntegrationPts() {
     if (ip.size() > 1) { // y component
       View_Sc2 pts = View_Sc2("temp pts",numElem, numip*phase_numElem*phase_numip);
       View_Sc2 ypts = space_pts[1];
+      int phase_numElem_ = phase_numElem;
       parallel_for("grp pts decompress",
                    RangePolicy<AssemblyExec>(0,numElem),
                    MRHYDE_LAMBDA (const size_type elem ) {
         size_t prog = 0;
         for (size_type pt=0; pt<ypts.extent(1); ++pt) {
-          for (size_type pelem=0; pelem<phase_numElem; ++pelem) {
+          for (size_type pelem=0; pelem<phase_numElem_; ++pelem) {
             for (size_type pip=0; pip<phase_numip; ++pip) {
               pts(elem,prog) = ypts(elem,pt);
               prog++;
@@ -1107,12 +1117,13 @@ vector<View_Sc2> Group::getTensorIntegrationPts() {
     if (ip.size() > 2) { // z component
       View_Sc2 pts = View_Sc2("temp pts",numElem, numip*phase_numElem*phase_numip);
       View_Sc2 zpts = space_pts[2];
+      int phase_numElem_ = phase_numElem;
       parallel_for("grp pts decompress",
                    RangePolicy<AssemblyExec>(0,numElem),
                    MRHYDE_LAMBDA (const size_type elem ) {
         size_t prog = 0;
         for (size_type pt=0; pt<zpts.extent(1); ++pt) {
-          for (size_type pelem=0; pelem<phase_numElem; ++pelem) {
+          for (size_type pelem=0; pelem<phase_numElem_; ++pelem) {
             for (size_type pip=0; pip<phase_numip; ++pip) {
               pts(elem,prog) = zpts(elem,pt);
               prog++;
@@ -1130,12 +1141,13 @@ vector<View_Sc2> Group::getTensorIntegrationPts() {
     if (phase_ip.size() > 0) { // u component
       View_Sc2 pts = View_Sc2("temp pts",numElem, numip*phase_numElem*phase_numip);
       View_Sc2 upts = ph_pts[0];
+      int phase_numElem_ = phase_numElem;
       parallel_for("grp pts decompress",
                    RangePolicy<AssemblyExec>(0,numElem),
                    MRHYDE_LAMBDA (const size_type elem ) {
         size_t prog = 0;
         for (size_type pt=0; pt<upts.extent(1); ++pt) {
-          for (size_type pelem=0; pelem<phase_numElem; ++pelem) {
+          for (size_type pelem=0; pelem<phase_numElem_; ++pelem) {
             for (size_type pip=0; pip<phase_numip; ++pip) {
               pts(elem,prog) = upts(pelem,pip);
               prog++;
@@ -1153,12 +1165,13 @@ vector<View_Sc2> Group::getTensorIntegrationPts() {
     if (phase_ip.size() > 1) { // v component
       View_Sc2 pts = View_Sc2("temp pts",numElem, numip*phase_numElem*phase_numip);
       View_Sc2 vpts = ph_pts[1];
+      int phase_numElem_ = phase_numElem;
       parallel_for("grp pts decompress",
                    RangePolicy<AssemblyExec>(0,numElem),
                    MRHYDE_LAMBDA (const size_type elem ) {
         size_t prog = 0;
         for (size_type pt=0; pt<vpts.extent(1); ++pt) {
-          for (size_type pelem=0; pelem<phase_numElem; ++pelem) {
+          for (size_type pelem=0; pelem<phase_numElem_; ++pelem) {
             for (size_type pip=0; pip<phase_numip; ++pip) {
               pts(elem,prog) = vpts(pelem,pip);
               prog++;
@@ -1176,12 +1189,13 @@ vector<View_Sc2> Group::getTensorIntegrationPts() {
     if (phase_ip.size() > 2) { // w component
       View_Sc2 pts = View_Sc2("temp pts",numElem, numip*phase_numElem*phase_numip);
       View_Sc2 wpts = ph_pts[2];
+      int phase_numElem_ = phase_numElem;
       parallel_for("grp pts decompress",
                    RangePolicy<AssemblyExec>(0,numElem),
                    MRHYDE_LAMBDA (const size_type elem ) {
         size_t prog = 0;
         for (size_type pt=0; pt<wpts.extent(1); ++pt) {
-          for (size_type pelem=0; pelem<phase_numElem; ++pelem) {
+          for (size_type pelem=0; pelem<phase_numElem_; ++pelem) {
             for (size_type pip=0; pip<phase_numip; ++pip) {
               pts(elem,prog) = wpts(pelem,pip);
               prog++;

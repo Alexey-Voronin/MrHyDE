@@ -134,13 +134,14 @@ rothermal<EvalT>::getElementIds(Teuchos::RCP<Workset<EvalT> > & wkset)
   auto x = wkset->getScalarField("x");
   auto y = wkset->getScalarField("y");
 
+  MeshData meshData_ = meshData;
   Kokkos::parallel_for("map_ws_to_exo", RangePolicy<AssemblyExec>(0, numElem),
     MRHYDE_LAMBDA(int e){
       const ScalarT X = x(e,0);
       const ScalarT Y = y(e,0);
-      int i = (int)floor((X - meshData.x0)/meshData.dx);  if (i<0) i=0; if (i>=meshData.nx) i=meshData.nx-1;
-      int j = (int)floor((Y - meshData.y0)/meshData.dy);  if (j<0) j=0; if (j>=meshData.ny) j=meshData.ny-1;
-      wksetIds(e) = j*meshData.nx + i;
+      int i = (int)floor((X - meshData_.x0)/meshData_.dx);  if (i<0) i=0; if (i>=meshData_.nx) i=meshData_.nx-1;
+      int j = (int)floor((Y - meshData_.y0)/meshData_.dy);  if (j<0) j=0; if (j>=meshData_.ny) j=meshData_.ny-1;
+      wksetIds(e) = j*meshData_.nx + i;
     });
 
   return wksetIds;
@@ -249,7 +250,9 @@ KOKKOS_FUNCTION
 typename rothermal<EvalT>::baseEquationsResult
 rothermal<EvalT>::computeBaseEquations(
     const int elem,
-    const View_Int1 & wksetIds
+    const View_Int1 & wksetIds,
+    const DistributedFields & distFields,
+    const ConstantFields & constFields
 )
 {
     // output struct
@@ -291,7 +294,9 @@ KOKKOS_FUNCTION
 EvalT
 rothermal<EvalT>::computeRothermals(
     const int elem,
-    const View_Int1 & wksetIds
+    const View_Int1 & wksetIds,
+    const DistributedFields & distFields,
+    const ConstantFields & constFields
 )
 {
 
@@ -303,7 +308,7 @@ rothermal<EvalT>::computeRothermals(
     auto rhoP  = constFields.rhoP;
 
     // compute base equations
-    baseEquationsResult baseResult = computeBaseEquations(elem, wksetIds);
+    baseEquationsResult baseResult = computeBaseEquations(elem, wksetIds, distFields, constFields);
 
     // retrieve base equation results
     EvalT rhoB     = baseResult.rhoB;
@@ -383,6 +388,16 @@ rothermal<EvalT>::computeFields(
     // output struct
     ResponseFields fields;
 
+    // Copies for the kernel: it runs on the device, where this object is not accessible
+    auto distFields_     = distFields;
+    auto constFields_    = constFields;
+    auto heavisideScale_ = heavisideScale;
+    auto burnConstant_   = burnConstant;
+    auto windConstant_   = windConstant;
+    auto slopeConstant_  = slopeConstant;
+    auto Fthresh_        = Fthresh;
+    auto zero_tol_       = zero_tol;
+
     // loop over elements
     Kokkos::parallel_for("rothermal computeFields",
         Kokkos::RangePolicy<AssemblyExec>(0, numElem),
@@ -396,7 +411,7 @@ rothermal<EvalT>::computeFields(
         // Rothermal_(elem) = computeRothermals(elem, wksetIds); // * old
 
         // * either use supplied or computed rothermals base ROS
-        const EvalT R0_elem = hasExternalR ? R(elem, 0) : computeRothermals(elem, wksetIds);
+        const EvalT R0_elem = hasExternalR ? R(elem, 0) : computeRothermals(elem, wksetIds, distFields_, constFields_);
 
         // loop over quadrature points
         for (size_type pt = 0; pt < (size_type)numQuad; ++pt)
@@ -405,7 +420,7 @@ rothermal<EvalT>::computeFields(
             Rothermal_(elem, pt) = R0_elem;
 
             // scaled SDF, indicator, and interface gate
-            EvalT phiScaled = heavisideScale * 2 * phi(elem, pt) / diag;
+            EvalT phiScaled = heavisideScale_ * 2 * phi(elem, pt) / diag;
             EvalT Hphi      = heaviside(phiScaled); 
             Hphi_(elem, pt) = Hphi;
             EvalT phiGate   = exp(-(phiScaled*phiScaled));
@@ -413,20 +428,20 @@ rothermal<EvalT>::computeFields(
             // gradient-based normal
             EvalT gradNorm2   = dphi_dx(elem,pt)*dphi_dx(elem,pt)
                               + dphi_dy(elem,pt)*dphi_dy(elem,pt)
-                              + zero_tol * zero_tol;
+                              + zero_tol_ * zero_tol_;
             EvalT invGradNorm = 1.0 / sqrt(gradNorm2);
             EvalT normalX     = dphi_dx(elem,pt) * invGradNorm;
             EvalT normalY     = dphi_dy(elem,pt) * invGradNorm;
 
             // fuel fraction
-            EvalT fuelArg             = burnConstant * phiScaled;
-            fuelCorrection_(elem, pt) = heaviside(fuelArg - Fthresh);
+            EvalT fuelArg             = burnConstant_ * phiScaled;
+            fuelCorrection_(elem, pt) = heaviside(fuelArg - Fthresh_);
 
             // wind
             EvalT windComp            = xvel(elem,pt) * normalX + yvel(elem,pt) * normalY;
             windComponent_(elem, pt)  = windComp;
-            EvalT windNorm            = sqrt(xvel(elem,pt) * xvel(elem,pt) + yvel(elem,pt) * yvel(elem,pt) + zero_tol * zero_tol);
-            EvalT windArg             = phiGate * windConstant * (windComp / (1.0 + windNorm));
+            EvalT windNorm            = sqrt(xvel(elem,pt) * xvel(elem,pt) + yvel(elem,pt) * yvel(elem,pt) + zero_tol_ * zero_tol_);
+            EvalT windArg             = phiGate * windConstant_ * (windComp / (1.0 + windNorm));
             windCorrection_(elem, pt) = exp(windArg);
 
             // slope
@@ -434,8 +449,8 @@ rothermal<EvalT>::computeFields(
             EvalT sy                   = ySlope(id);
             EvalT slopeComp            = sx * normalX + sy * normalY;
             slopeComponent_(elem, pt)  = slopeComp;
-            EvalT slopeNorm            = sqrt(sx * sx + sy * sy + zero_tol * zero_tol);
-            EvalT slopeArg             = phiGate * slopeConstant * slopeComp / (1.0 + slopeNorm);
+            EvalT slopeNorm            = sqrt(sx * sx + sy * sy + zero_tol_ * zero_tol_);
+            EvalT slopeArg             = phiGate * slopeConstant_ * slopeComp / (1.0 + slopeNorm);
             slopeCorrection_(elem, pt) = exp(slopeArg);
 
             // * either use suppplied or computed rothermals base ROS

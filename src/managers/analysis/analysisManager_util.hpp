@@ -137,14 +137,18 @@ void AnalysisManager::updateRotationData(const int &newrandseed)
     for (size_t grp = 0; grp < solver_->assembler->groups[block].size(); ++grp)
     {
       int numElem = solver_->assembler->groups[block][grp]->numElem;
+      // Filled on the host, then copied: the group data lives on the assembly device
+      auto data_host = Kokkos::create_mirror_view(solver_->assembler->groups[block][grp]->data);
+      Kokkos::deep_copy(data_host, solver_->assembler->groups[block][grp]->data);
       for (int c = 0; c < numElem; c++)
       {
         int cnode = solver_->assembler->groups[block][grp]->data_seed[c];
         for (int i = 0; i < 9; i++)
         {
-          solver_->assembler->groups[block][grp]->data(c, i) = rotation_data(cnode, i);
+          data_host(c, i) = rotation_data(cnode, i);
         }
       }
+      Kokkos::deep_copy(solver_->assembler->groups[block][grp]->data, data_host);
     }
   }
   for (size_t block = 0; block < solver_->assembler->boundary_groups.size(); ++block)
@@ -152,14 +156,17 @@ void AnalysisManager::updateRotationData(const int &newrandseed)
     for (size_t grp = 0; grp < solver_->assembler->boundary_groups[block].size(); ++grp)
     {
       int numElem = solver_->assembler->boundary_groups[block][grp]->numElem;
+      auto data_host = Kokkos::create_mirror_view(solver_->assembler->boundary_groups[block][grp]->data);
+      Kokkos::deep_copy(data_host, solver_->assembler->boundary_groups[block][grp]->data);
       for (int e = 0; e < numElem; ++e)
       {
         int cnode = solver_->assembler->boundary_groups[block][grp]->data_seed[e];
         for (int i = 0; i < 9; i++)
         {
-          solver_->assembler->boundary_groups[block][grp]->data(e, i) = rotation_data(cnode, i);
+          data_host(e, i) = rotation_data(cnode, i);
         }
       }
+      Kokkos::deep_copy(solver_->assembler->boundary_groups[block][grp]->data, data_host);
     }
   }
   solver_->multiscale_manager->updateMeshData(rotation_data);

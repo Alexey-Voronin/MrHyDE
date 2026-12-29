@@ -120,6 +120,7 @@ void thermal<EvalT>::volumeResidual() {
     Uz = wkset->getSolutionField("uz");
   }
   size_t teamSize = std::min(wkset->maxTeamSize,basis.extent(1));
+  bool have_advection_ = have_advection;
   
   
   parallel_for("Thermal volume resid 3D part 1",
@@ -147,7 +148,7 @@ void thermal<EvalT>::volumeResidual() {
             res(elem,off(dof)) += (Ux(elem,pt)*dTdx(elem,pt) + Uy(elem,pt)*dTdy(elem,pt) + Uz(elem,pt)*dTdz(elem,pt))*wts(elem,pt)*basis(elem,dof,pt,0);
           }
         }
-        if (have_advection) {
+        if (have_advection_) {
           if (spaceDim == 1) {
             res(elem,off(dof)) += bx(elem,pt)*dTdx(elem,pt)*wts(elem,pt)*basis(elem,dof,pt,0);
           }

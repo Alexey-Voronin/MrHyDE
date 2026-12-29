@@ -506,8 +506,10 @@ void DiscretizationInterface::getPhysicalFaceIntegrationData(Teuchos::RCP<GroupM
       RealTools::matvec(tangents, jacobian, ref_tangents);
       
       DRV rotation("rotation matrix",dimension,dimension);
-      rotation(0,0) = 0;  rotation(0,1) = 1;
-      rotation(1,0) = -1; rotation(1,1) = 0;
+      auto rotation_host = Kokkos::create_mirror_view(rotation);
+      rotation_host(0,0) = 0;  rotation_host(0,1) = 1;
+      rotation_host(1,0) = -1; rotation_host(1,1) = 0;
+      Kokkos::deep_copy(rotation, rotation_host);
       RealTools::matvec(snormals, rotation, tangents);
       
       RealTools::vectorNorm(swts, tangents, Intrepid2::NORM_TWO);

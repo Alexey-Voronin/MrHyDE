@@ -99,12 +99,14 @@ void Burgers<EvalT>::volumeResidual() {
     }
     auto h = wkset->getElementSize();
     auto dt = wkset->deltat;
+    bool use_evisc_ = use_evisc;
+    bool use_SUPG_ = use_SUPG;
     parallel_for("Burgers volume resid",
                  RangePolicy<AssemblyExec>(0,wkset->numElem),
                  MRHYDE_LAMBDA (const int elem ) {
       for (size_type pt=0; pt<basis.extent(2); pt++ ) {
         EvalT evisc = 0.0;
-        if (use_evisc) {  
+        if (use_evisc_) {  
           EvalT entres = u(elem,pt)*(dudt(elem,pt) + u(elem,pt)*dudx(elem,pt) + u(elem,pt)*dudy(elem,pt));
           evisc = C1(elem,pt)*h(elem)*h(elem)*abs(1.0e-12 + entres)/C2(elem,pt);
         }
@@ -115,7 +117,7 @@ void Burgers<EvalT>::volumeResidual() {
         EvalT f = (dudt(elem,pt) - source(elem,pt))*wts(elem,pt);
         EvalT Fx = ((eps(elem,pt)+evisc)*dudx(elem,pt) - vx(elem,pt)*usq)*wts(elem,pt);
         EvalT Fy = ((eps(elem,pt)+evisc)*dudy(elem,pt) - vy(elem,pt)*usq)*wts(elem,pt);
-        if (use_SUPG) {
+        if (use_SUPG_) {
           EvalT nvel, tau;
           nvel = vx(elem,pt)*vx(elem,pt) + vy(elem,pt)*vy(elem,pt);
     

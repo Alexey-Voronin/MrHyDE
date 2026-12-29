@@ -17,36 +17,55 @@ void ParameterManager<Node>::sacadoizeParams(const bool & seed_active) {
       
       size_t maxlength = paramvals_KV.extent(1);
       
-      Kokkos::View<int*,AssemblyDevice> ptypes("parameter types",paramtypes.size());
-      auto host_ptypes = Kokkos::create_mirror_view(ptypes);
-      for (size_t i=0; i<paramtypes.size(); i++) {
-        host_ptypes(i) = paramtypes[i];
-      }
-      Kokkos::deep_copy(ptypes, host_ptypes);
-      
-      Kokkos::View<size_t*,AssemblyDevice> plengths("parameter lengths",paramvals[0].size());
-      auto host_plengths = Kokkos::create_mirror_view(plengths);
+      // The device inputs are kept across calls and rebuilt only when the parameter layout changes: on a GPU each allocation fences the device
+      std::vector<size_t> lengths(paramvals[0].size());
       for (size_t i=0; i<paramvals[0].size(); i++) {
-        host_plengths(i) = paramvals[0][i].size();
+        lengths[i] = paramvals[0][i].size();
       }
-      Kokkos::deep_copy(plengths, host_plengths);
-      
-      size_t prog = 0;
-      Kokkos::View<size_t**,AssemblyDevice> pseed("parameter seed index",paramvals[0].size(),maxlength);
-      auto host_pseed = Kokkos::create_mirror_view(pseed);
-      for (size_t i=0; i<paramvals[0].size(); i++) {
-        if (paramtypes[i] == 1) {
-          for (size_t j=0; j<paramvals[0][i].size(); j++) {
-            host_pseed(i,j) = prog;
-            prog++;
+      if (paramtypes != sacado_types_last || lengths != sacado_lengths_last || sacado_vals.extent(0) != paramvals.size() ||
+          sacado_vals.extent(1) != paramvals[0].size() || sacado_vals.extent(2) != maxlength) {
+        
+        Kokkos::View<int*,AssemblyDevice> ptypes("parameter types",paramtypes.size());
+        auto host_ptypes = Kokkos::create_mirror_view(ptypes);
+        for (size_t i=0; i<paramtypes.size(); i++) {
+          host_ptypes(i) = paramtypes[i];
+        }
+        Kokkos::deep_copy(ptypes, host_ptypes);
+        
+        Kokkos::View<size_t*,AssemblyDevice> plengths("parameter lengths",paramvals[0].size());
+        auto host_plengths = Kokkos::create_mirror_view(plengths);
+        for (size_t i=0; i<paramvals[0].size(); i++) {
+          host_plengths(i) = paramvals[0][i].size();
+        }
+        Kokkos::deep_copy(plengths, host_plengths);
+        
+        size_t prog = 0;
+        Kokkos::View<size_t**,AssemblyDevice> pseed("parameter seed index",paramvals[0].size(),maxlength);
+        auto host_pseed = Kokkos::create_mirror_view(pseed);
+        for (size_t i=0; i<paramvals[0].size(); i++) {
+          if (paramtypes[i] == 1) {
+            for (size_t j=0; j<paramvals[0][i].size(); j++) {
+              host_pseed(i,j) = prog;
+              prog++;
+            }
           }
         }
+        Kokkos::deep_copy(pseed,host_pseed);
+        //KokkosTools::print(pseed);
+        
+        sacado_types = ptypes;
+        sacado_lengths = plengths;
+        sacado_seed = pseed;
+        sacado_vals = Kokkos::View<ScalarT***,AssemblyDevice>("parameter values",paramvals.size(), paramvals[0].size(), maxlength);
+        sacado_vals_host = Kokkos::create_mirror_view(sacado_vals);
+        sacado_types_last = paramtypes;
+        sacado_lengths_last = lengths;
       }
-      Kokkos::deep_copy(pseed,host_pseed);
-      //KokkosTools::print(pseed);
-      
-      Kokkos::View<ScalarT***,AssemblyDevice> pvals("parameter values",paramvals.size(), paramvals[0].size(), maxlength);
-      auto host_pvals = Kokkos::create_mirror_view(pvals);
+      auto ptypes = sacado_types;
+      auto plengths = sacado_lengths;
+      auto pseed = sacado_seed;
+      auto pvals = sacado_vals;
+      auto host_pvals = sacado_vals_host;
       for (size_t k=0; k<paramvals.size(); k++) {
         for (size_t i=0; i<paramvals[k].size(); i++) {
           for (size_t j=0; j<paramvals[k][i].size(); j++) {

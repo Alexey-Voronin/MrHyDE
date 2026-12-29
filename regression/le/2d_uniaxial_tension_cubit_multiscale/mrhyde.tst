@@ -63,6 +63,7 @@ refdxerr = float(w[9])
 
 if abs(dxerr-refdxerr) > aeps :
   print('  Failure: L2-face error for dx too large.')
+  status += 1
 
 for line in open(flog):
   if "L2-face norm of the error for dy" in  line: dyline = line
@@ -76,6 +77,7 @@ refdyerr = float(w[9])
 
 if abs(dyerr-refdyerr) > aeps :
   print('  Failure: L2-face error for dy too large.')
+  status += 1
 
 
 for line in open(flog):
@@ -90,6 +92,7 @@ refdxerr = float(w[11])
 
 if abs(dxerr-refdxerr) > aeps :
   print('  Failure: L2 error for dx too large.')
+  status += 1
 
 for line in open(flog):
   if "L2 norm of the error for dy" in  line: dyline = line
@@ -103,6 +106,7 @@ refdyerr = float(w[11])
 
 if abs(dyerr-refdyerr) > aeps :
   print('  Failure: L2 error for dy too large.')
+  status += 1
 
 # ------------------------------
 # ------------------------------

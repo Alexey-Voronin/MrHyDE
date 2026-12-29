@@ -304,6 +304,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
     
     this->computeStress(lambda_side, mu_side, true);
     auto stress = stress_side;
+    auto modelparams_ = modelparams;
     
     if (spaceDim == 1) {
       int dx_basis = wkset->usebasis[dx_num];
@@ -328,11 +329,11 @@ void linearelasticity<EvalT>::boundaryResidual() {
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int e ) {
           for (size_type k=0; k<basis.extent(2); k++ ) {
-            EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+            EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
             EvalT deltadx = dx(e,k) - source_dx(e,k);
             EvalT bx = (lambda_side(e,k) + 2.0*mu_side(e,k))*deltadx*nx(e,k);
             for (size_type i=0; i<basis.extent(1); i++ ) {
-              res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams(0)*bx*basis_grad(e,i,k,0))*wts(e,k);
+              res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams_(0)*bx*basis_grad(e,i,k,0))*wts(e,k);
             }
           }
         });
@@ -344,11 +345,11 @@ void linearelasticity<EvalT>::boundaryResidual() {
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int e ) {
           for (size_type k=0; k<basis.extent(2); k++ ) {
-            EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+            EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
             EvalT deltadx = dx(e,k) - lambdax(e,k);
             EvalT bx = (lambda_side(e,k) + 2.0*mu_side(e,k))*deltadx*nx(e,k);
             for (size_type i=0; i<basis.extent(1); i++ ) {
-              res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams(0)*bx*basis_grad(e,i,k,0))*wts(e,k);
+              res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams_(0)*bx*basis_grad(e,i,k,0))*wts(e,k);
             }
           }
         });
@@ -383,14 +384,14 @@ void linearelasticity<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - source_dx(e,k); // should be - dval(e,k), but this is set to 0.0
               EvalT deltady = dy(e,k) - source_dy(e,k); // ditto
               EvalT bx = (lambda_side(e,k) + 2.0*mu_side(e,k))*deltadx*nx(e,k) + lambda_side(e,k)*deltady*ny(e,k);
               EvalT by = mu_side(e,k)*deltady*nx(e,k) + mu_side(e,k)*deltadx*ny(e,k);
               
               for (size_type i=0; i<basis.extent(1); i++ ) {
-                res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1)))*wts(e,k);
+                res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams_(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1)))*wts(e,k);
               }
             }
           });
@@ -404,13 +405,13 @@ void linearelasticity<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - lambdax(e,k);
               EvalT deltady = dy(e,k) - lambday(e,k);
               EvalT bx = (lambda_side(e,k) + 2.0*mu_side(e,k))*deltadx*nx(e,k) + lambda_side(e,k)*deltady*ny(e,k);
               EvalT by = mu_side(e,k)*deltady*nx(e,k) + mu_side(e,k)*deltadx*ny(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
-                res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams(0)*(bx*basis_grad(e,i,k,0) + by*basis_grad(e,i,k,1)))*wts(e,k);
+                res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams_(0)*(bx*basis_grad(e,i,k,0) + by*basis_grad(e,i,k,1)))*wts(e,k);
               }
             }
           });
@@ -441,13 +442,13 @@ void linearelasticity<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - source_dx(e,k); // should be - dval(e,k), but this is set to 0.0
               EvalT deltady = dy(e,k) - source_dy(e,k); // ditto
               EvalT bx = mu_side(e,k)*deltady*nx(e,k) + mu_side(e,k)*deltadx*ny(e,k);
               EvalT by = lambda_side(e,k)*deltadx*nx(e,k) + (lambda_side(e,k)+2.0*mu_side(e,k))*deltady*ny(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
-                res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0) - modelparams(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1)))*wts(e,k);
+                res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0) - modelparams_(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1)))*wts(e,k);
               }
             }
           });
@@ -461,13 +462,13 @@ void linearelasticity<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - lambdax(e,k);
               EvalT deltady = dy(e,k) - lambday(e,k);
               EvalT bx = mu_side(e,k)*deltady*nx(e,k) + mu_side(e,k)*deltadx*ny(e,k);
               EvalT by = lambda_side(e,k)*deltadx*nx(e,k) + (lambda_side(e,k)+2.0*mu_side(e,k))*deltady*ny(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
-                res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0) - modelparams(0)*(bx*basis_grad(e,i,k,0) + by*basis_grad(e,i,k,1)))*wts(e,k);
+                res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0) - modelparams_(0)*(bx*basis_grad(e,i,k,0) + by*basis_grad(e,i,k,1)))*wts(e,k);
               }
             }
           });
@@ -505,7 +506,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - source_dx(e,k); // should be - dval(e,k), but this is set to 0.0
               EvalT deltady = dy(e,k) - source_dy(e,k); // ditto
               EvalT deltadz = dz(e,k) - source_dz(e,k); // ditto
@@ -513,7 +514,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
               EvalT by = mu_side(e,k)*deltady*nx(e,k) + mu_side(e,k)*deltadx*ny(e,k);
               EvalT bz = mu_side(e,k)*deltadz*nx(e,k) + mu_side(e,k)*deltadx*nz(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
-                res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k) - stress(e,k,0,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
+                res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k) - stress(e,k,0,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams_(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
               }
             }
           });
@@ -529,7 +530,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - lambdax(e,k);
               EvalT deltady = dy(e,k) - lambday(e,k); // ditto
               EvalT deltadz = dz(e,k) - lambdaz(e,k); // ditto
@@ -537,7 +538,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
               EvalT by = mu_side(e,k)*deltady*nx(e,k) + mu_side(e,k)*deltadx*ny(e,k);
               EvalT bz = mu_side(e,k)*deltadz*nx(e,k) + mu_side(e,k)*deltadx*nz(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
-                res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k) - stress(e,k,0,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
+                res(e,off(i)) += ((-stress(e,k,0,0)*nx(e,k) - stress(e,k,0,1)*ny(e,k) - stress(e,k,0,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadx*basis(e,i,k,0) - modelparams_(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
               }
             }
           });
@@ -569,7 +570,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - source_dx(e,k); // should be - dval(e,k), but this is set to 0.0
               EvalT deltady = dy(e,k) - source_dy(e,k); // ditto
               EvalT deltadz = dz(e,k) - source_dz(e,k); // ditto
@@ -577,7 +578,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
               EvalT by = lambda_side(e,k)*deltadx*nx(e,k) + (lambda_side(e,k)+2.0*mu_side(e,k))*deltady*ny(e,k) + lambda_side(e,k)*deltadz*nz(e,k);
               EvalT bz = mu_side(e,k)*deltadz*ny(e,k) + mu_side(e,k)*deltady*nz(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
-                res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k) - stress(e,k,1,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0) - modelparams(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
+                res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k) - stress(e,k,1,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0) - modelparams_(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
               }
             }
           });
@@ -593,7 +594,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - lambdax(e,k);
               EvalT deltady = dy(e,k) - lambday(e,k); // ditto
               EvalT deltadz = dz(e,k) - lambdaz(e,k); // ditto
@@ -601,7 +602,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
               EvalT by = lambda_side(e,k)*deltadx*nx(e,k) + (lambda_side(e,k)+2.0*mu_side(e,k))*deltady*ny(e,k) + lambda_side(e,k)*deltadz*nz(e,k);
               EvalT bz = mu_side(e,k)*deltadz*ny(e,k) + mu_side(e,k)*deltady*nz(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
-                res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k) - stress(e,k,1,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0) - modelparams(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
+                res(e,off(i)) += ((-stress(e,k,1,0)*nx(e,k) - stress(e,k,1,1)*ny(e,k) - stress(e,k,1,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltady*basis(e,i,k,0) - modelparams_(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
               }
             }
           });
@@ -632,7 +633,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - source_dx(e,k); // should be - dval(e,k), but this is set to 0.0
               EvalT deltady = dy(e,k) - source_dy(e,k); // ditto
               EvalT deltadz = dz(e,k) - source_dz(e,k); // ditto
@@ -640,7 +641,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
               EvalT by = mu_side(e,k)*deltadz*ny(e,k) + mu_side(e,k)*deltady*nz(e,k);
               EvalT bz = lambda_side(e,k)*deltadx*nx(e,k) + lambda_side(e,k)*deltady*ny(e,k) + (lambda_side(e,k)+2.0*mu_side(e,k))*deltadz*nz(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
-                res(e,off(i)) += ((-stress(e,k,2,0)*nx(e,k) - stress(e,k,2,1)*ny(e,k) - stress(e,k,2,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadz*basis(e,i,k,0) - modelparams(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
+                res(e,off(i)) += ((-stress(e,k,2,0)*nx(e,k) - stress(e,k,2,1)*ny(e,k) - stress(e,k,2,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadz*basis(e,i,k,0) - modelparams_(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
               }
             }
           });
@@ -657,7 +658,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
                        RangePolicy<AssemblyExec>(0,wkset->numElem),
                        MRHYDE_LAMBDA (const int e ) {
             for (size_type k=0; k<basis.extent(2); k++ ) {
-              EvalT penalty = modelparams(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
+              EvalT penalty = modelparams_(1)*(lambda_side(e,k) + 2.0*mu_side(e,k))/h(e);
               EvalT deltadx = dx(e,k) - lambdax(e,k);
               EvalT deltady = dy(e,k) - lambday(e,k); // ditto
               EvalT deltadz = dz(e,k) - lambdaz(e,k); // ditto
@@ -665,7 +666,7 @@ void linearelasticity<EvalT>::boundaryResidual() {
               EvalT by = mu_side(e,k)*deltadz*ny(e,k) + mu_side(e,k)*deltady*nz(e,k);
               EvalT bz = lambda_side(e,k)*deltadx*nx(e,k) + lambda_side(e,k)*deltady*ny(e,k) + (lambda_side(e,k)+2.0*mu_side(e,k))*deltadz*nz(e,k);
               for (size_type i=0; i<basis.extent(1); i++ ) {
-                res(e,off(i)) += ((-stress(e,k,2,0)*nx(e,k) - stress(e,k,2,1)*ny(e,k) - stress(e,k,2,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadz*basis(e,i,k,0) - modelparams(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
+                res(e,off(i)) += ((-stress(e,k,2,0)*nx(e,k) - stress(e,k,2,1)*ny(e,k) - stress(e,k,2,2)*nz(e,k))*basis(e,i,k,0) + penalty*deltadz*basis(e,i,k,0) - modelparams_(0)*(bx*basis_grad(e,i,k,0)+by*basis_grad(e,i,k,1) + bz*basis_grad(e,i,k,2)))*wts(e,k);
               }
             }
           });
@@ -712,6 +713,8 @@ void linearelasticity<EvalT>::computeFlux() {
     Teuchos::TimeMonitor localtime(*fluxFill);
     
     this->computeStress(lambda_side, mu_side, true);
+    auto modelparams_ = modelparams;
+    auto stress_side_ = stress_side;
     
     if (spaceDim == 1) {
       auto nx = wkset->getScalarField("n[x]");
@@ -732,8 +735,8 @@ void linearelasticity<EvalT>::computeFlux() {
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int e ) {
         for (size_type k=0; k<flux_x.extent(1); k++) {
-          EvalT penalty = modelparams(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
-          flux_x(e,k) = 1.0*stress_side(e,k,0,0)*nx(e,k) + penalty*(source_dx(e,k)-dx(e,k));
+          EvalT penalty = modelparams_(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
+          flux_x(e,k) = 1.0*stress_side_(e,k,0,0)*nx(e,k) + penalty*(source_dx(e,k)-dx(e,k));
         }
       });
     }
@@ -771,9 +774,9 @@ void linearelasticity<EvalT>::computeFlux() {
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int e ) {
         for (size_type k=0; k<flux_x.extent(1); k++) {
-          EvalT penalty = modelparams(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
-          flux_x(e,k) = 1.0*(stress_side(e,k,0,0)*nx(e,k) + stress_side(e,k,0,1)*ny(e,k)) + penalty*(source_dx(e,k)-dx(e,k));
-          flux_y(e,k) = 1.0*(stress_side(e,k,1,0)*nx(e,k) + stress_side(e,k,1,1)*ny(e,k)) + penalty*(source_dy(e,k)-dy(e,k));
+          EvalT penalty = modelparams_(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
+          flux_x(e,k) = 1.0*(stress_side_(e,k,0,0)*nx(e,k) + stress_side_(e,k,0,1)*ny(e,k)) + penalty*(source_dx(e,k)-dx(e,k));
+          flux_y(e,k) = 1.0*(stress_side_(e,k,1,0)*nx(e,k) + stress_side_(e,k,1,1)*ny(e,k)) + penalty*(source_dy(e,k)-dy(e,k));
         }
       });
     }
@@ -827,8 +830,8 @@ void linearelasticity<EvalT>::computeFlux() {
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int e ) {
           for (size_type k=0; k<flux_x.extent(1); k++) {
-            EvalT penalty = modelparams(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
-            flux_x(e,k) = 1.0*(stress_side(e,k,0,0)*nx(e,k) + stress_side(e,k,0,1)*ny(e,k) + stress_side(e,k,0,2)*nz(e,k)) + penalty*(source_dx(e,k)-dx(e,k));
+            EvalT penalty = modelparams_(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
+            flux_x(e,k) = 1.0*(stress_side_(e,k,0,0)*nx(e,k) + stress_side_(e,k,0,1)*ny(e,k) + stress_side_(e,k,0,2)*nz(e,k)) + penalty*(source_dx(e,k)-dx(e,k));
           }
         });
       }
@@ -839,8 +842,8 @@ void linearelasticity<EvalT>::computeFlux() {
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int e ) {
           for (size_type k=0; k<flux_y.extent(1); k++) {
-            EvalT penalty = modelparams(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
-            flux_y(e,k) = 1.0*(stress_side(e,k,1,0)*nx(e,k) + stress_side(e,k,1,1)*ny(e,k) + stress_side(e,k,1,2)*nz(e,k)) + penalty*(source_dy(e,k)-dy(e,k));
+            EvalT penalty = modelparams_(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
+            flux_y(e,k) = 1.0*(stress_side_(e,k,1,0)*nx(e,k) + stress_side_(e,k,1,1)*ny(e,k) + stress_side_(e,k,1,2)*nz(e,k)) + penalty*(source_dy(e,k)-dy(e,k));
           }
         });
       }
@@ -851,8 +854,8 @@ void linearelasticity<EvalT>::computeFlux() {
                      RangePolicy<AssemblyExec>(0,wkset->numElem),
                      MRHYDE_LAMBDA (const int e ) {
           for (size_type k=0; k<flux_z.extent(1); k++) {
-            EvalT penalty = modelparams(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
-            flux_z(e,k) = 1.0*(stress_side(e,k,2,0)*nx(e,k) + stress_side(e,k,2,1)*ny(e,k) + stress_side(e,k,2,2)*nz(e,k)) + penalty*(source_dz(e,k)-dz(e,k));
+            EvalT penalty = modelparams_(1)/h(e)*(lambda_side(e,k) + 2.0*mu_side(e,k));
+            flux_z(e,k) = 1.0*(stress_side_(e,k,2,0)*nx(e,k) + stress_side_(e,k,2,1)*ny(e,k) + stress_side_(e,k,2,2)*nz(e,k)) + penalty*(source_dz(e,k)-dz(e,k));
           }
         });
       }

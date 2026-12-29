@@ -10,6 +10,17 @@
 // ========================================================================================
 
 template<class Node>
+Teuchos::RCP<Tpetra::CrsMatrix<ScalarT,LO,GO,Node> > LinearAlgebraInterface<Node>::newOwnedMatrix(const size_t & set) {
+  if (set < owned_graph.size()) {
+    return Teuchos::rcp(new LA_CrsMatrix(owned_graph[set]));
+  }
+  return Teuchos::rcp(new LA_CrsMatrix(owned_map[set], max_entries));
+}
+
+// ========================================================================================
+// ========================================================================================
+
+template<class Node>
 Teuchos::RCP<Tpetra::CrsMatrix<ScalarT,LO,GO,Node> > LinearAlgebraInterface<Node>::getNewMatrix(const size_t & set) {
   Teuchos::TimeMonitor mattimer(*newmatrixtimer);
   matrix_RCP newmat;
@@ -18,13 +29,13 @@ Teuchos::RCP<Tpetra::CrsMatrix<ScalarT,LO,GO,Node> > LinearAlgebraInterface<Node
       newmat = context[set]->matrix;
     }
     else {
-      newmat = Teuchos::rcp(new LA_CrsMatrix(owned_map[set], max_entries));
+      newmat = this->newOwnedMatrix(set);
       context[set]->matrix = newmat;
       context[set]->have_matrix = true;
     }
   }
   else {
-    newmat = Teuchos::rcp(new LA_CrsMatrix(owned_map[set], max_entries));
+    newmat = this->newOwnedMatrix(set);
   }
   return newmat;
 }
@@ -41,13 +52,13 @@ Teuchos::RCP<Tpetra::CrsMatrix<ScalarT,LO,GO,Node> > LinearAlgebraInterface<Node
       newmat = context_L2[set]->matrix;
     }
     else {
-      newmat = Teuchos::rcp(new LA_CrsMatrix(owned_map[set], max_entries));
+      newmat = this->newOwnedMatrix(set);
       context_L2[set]->matrix = newmat;
       context_L2[set]->have_matrix = true;
     }
   }
   else {
-    newmat = Teuchos::rcp(new LA_CrsMatrix(owned_map[set], max_entries));
+    newmat = this->newOwnedMatrix(set);
   }
   return newmat;
 }
@@ -64,13 +75,13 @@ Teuchos::RCP<Tpetra::CrsMatrix<ScalarT,LO,GO,Node> > LinearAlgebraInterface<Node
       newmat = context_BndryL2[set]->matrix;
     }
     else {
-      newmat = Teuchos::rcp(new LA_CrsMatrix(owned_map[set], max_entries));
+      newmat = this->newOwnedMatrix(set);
       context_BndryL2[set]->matrix = newmat;
       context_BndryL2[set]->have_matrix = true;
     }
   }
   else {
-    newmat = Teuchos::rcp(new LA_CrsMatrix(owned_map[set], max_entries));
+    newmat = this->newOwnedMatrix(set);
   }
   return newmat;
 }
@@ -114,14 +125,14 @@ vector<Teuchos::RCP<Tpetra::CrsMatrix<ScalarT,LO,GO,Node> > > LinearAlgebraInter
         newmat.push_back(context_prev[k][set]->matrix);
       }
       else {
-        matrix_RCP M = Teuchos::rcp(new LA_CrsMatrix(owned_map[set], max_entries));
+        matrix_RCP M = this->newOwnedMatrix(set);
         newmat.push_back(M);
         context_prev[k][set]->matrix = M;
         context_prev[k][set]->have_matrix = true;
       }
     }
     else {
-      matrix_RCP M = Teuchos::rcp(new LA_CrsMatrix(owned_map[set], max_entries));
+      matrix_RCP M = this->newOwnedMatrix(set);
       newmat.push_back(M);
     }
   }

@@ -107,16 +107,18 @@ sidename(sidename_), disc(disc_)   {
 void BoundaryGroup::computeSize() {
 
   size_t dimension = group_data->dimension;
+  auto wts_ = wts;
+  auto hsize_ = hsize;
 
   parallel_for("compute hsize",
                RangePolicy<AssemblyExec>(0,wts.extent(0)),
                MRHYDE_LAMBDA (const int e ) {
     ScalarT vol = 0.0;
-    for (size_type i=0; i<wts.extent(1); i++) {
-      vol += wts(e,i);
+    for (size_type i=0; i<wts_.extent(1); i++) {
+      vol += wts_(e,i);
     }
     ScalarT dimscl = 1.0/((ScalarT)dimension-1.0);
-    hsize(e) = std::pow(vol,dimscl);
+    hsize_(e) = std::pow(vol,dimscl);
   });
 }
 
@@ -126,10 +128,11 @@ void BoundaryGroup::computeSize() {
 void BoundaryGroup::initializeBasisIndex() {
   
   basis_index = Kokkos::View<LO*,AssemblyDevice>("basis index",numElem);
+  auto basis_index_ = basis_index;
   parallel_for("compute hsize",
                RangePolicy<AssemblyExec>(0,basis_index.extent(0)),
                MRHYDE_LAMBDA (const int e ) {
-    basis_index(e) = e;
+    basis_index_(e) = e;
   });
   
 }
@@ -228,7 +231,9 @@ void BoundaryGroup::createHostLIDs() {
   LIDs_host = vector<LIDView_host>(LIDs.size());
   for (size_t set=0; set<LIDs.size(); ++set) {
     if (data_avail) {
+#if !defined(MrHyDE_ASSEMBLYSPACE_CUDA)
       LIDs_host[set] = LIDs[set];
+#endif
     }
     else {
       auto LIDs_tmp = Kokkos::create_mirror_view(LIDs[set]);
@@ -247,7 +252,8 @@ void BoundaryGroup::createHostLIDs() {
 void BoundaryGroup::setParams(LIDView paramLIDs_) {
   paramLIDs = paramLIDs_;
   paramLIDs_host = LIDView_host("param LIDs on host", paramLIDs.extent(0), paramLIDs.extent(1));
-  Kokkos::deep_copy(paramLIDs_host, paramLIDs);
+  // A CUDA LIDView is LayoutLeft: copy to its host mirror first, then change layout on the host
+  Kokkos::deep_copy(paramLIDs_host, Kokkos::create_mirror_view_and_copy(HostMem(), paramLIDs));
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////

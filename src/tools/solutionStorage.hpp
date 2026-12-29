@@ -210,7 +210,7 @@ namespace MrHyDE {
       Teuchos::TimeMonitor localtimer(*soln_storage_store_timer_);
       
       // Deep copy of data
-      Teuchos::RCP<V> vecstore = copyData(newvec);
+      Teuchos::RCP<V> vecstore = this->copyIntoSpare(newvec, index);
       
       
       if (times_.size() <= index) {
@@ -241,6 +241,20 @@ namespace MrHyDE {
       return dest;
     }
     
+    Teuchos::RCP<V> copyIntoSpare(const Teuchos::RCP<V> & src, const size_t & index) {
+      if (index < spare_.size() && spare_next_[index] < spare_[index].size()) {
+        Teuchos::RCP<V> dest = spare_[index][spare_next_[index]];
+        spare_[index][spare_next_[index]++] = Teuchos::null;
+        // A vector a caller still holds is not refilled, so its values cannot change under it
+        if (dest.strong_count() == 1 && dest->getMap().get() == src->getMap().get() &&
+            dest->getNumVectors() == src->getNumVectors()) {
+          dest->assign(*src);
+          return dest;
+        }
+      }
+      return this->copyData(src);
+    }
+    
     
     ///////////////////////////////////////////////////////////////////////////////////////
     ///////////////////////////////////////////////////////////////////////////////////////
@@ -262,9 +276,16 @@ namespace MrHyDE {
     ///////////////////////////////////////////////////////////////////////////////////////
     
     void reset() {
+      spare_.resize(times_.size());
+      spare_next_.resize(times_.size(), 0);
       for (size_t index=0; index<times_.size(); index++) {
         times_[index].clear();
-        data_[index].clear();
+        if (!data_[index].empty()) {
+          // This trajectory's vectors become the next one's spares; spares it did not take are freed
+          spare_[index].swap(data_[index]);
+          data_[index].clear();
+          spare_next_[index] = 0;
+        }
       }
     }
     ///////////////////////////////////////////////////////////////////////////////////////
@@ -277,6 +298,9 @@ namespace MrHyDE {
     
     vector<vector<ScalarT> > times_; // [set][timestep]
     vector<vector<Teuchos::RCP<V> > > data_; // [set][timestep]
+    // The last trajectory's vectors in time order; store() copies into them before it allocates
+    vector<vector<Teuchos::RCP<V> > > spare_; // [set][timestep]
+    vector<size_t> spare_next_;               // [set]
     
     // Additional data needed for ML
     vector<vector<Kokkos::View<ScalarT*,V_device> > > inputs_;

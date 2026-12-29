@@ -79,10 +79,11 @@ porousMixed<EvalT>::porousMixed(Teuchos::ParameterList & settings, const int & d
       // it is not particularly efficient but should work CHECK ME
       // TMW: Total order makes no sense to me - reverting to tensor product
       KLindices = Kokkos::View<size_t**,AssemblyDevice>("KL indices",numindices,spaceDim);
+      auto KLindices_host = Kokkos::create_mirror_view(KLindices);
       int prog = 0;
       if (spaceDim == 1) {
         for (size_t i=0; i<permKLx.getNumTerms(); ++i) {
-          KLindices(prog,0) = i;
+          KLindices_host(prog,0) = i;
           prog++;
         }
       }
@@ -95,8 +96,8 @@ porousMixed<EvalT>::porousMixed(Teuchos::ParameterList & settings, const int & d
             // loop over x-direction basis
             for (size_t i=0; i<permKLx.getNumTerms(); ++i) {
               //if ( i + j == alpha ) {
-                KLindices(prog,0) = i;
-                KLindices(prog,1) = j;
+                KLindices_host(prog,0) = i;
+                KLindices_host(prog,1) = j;
                 prog++;
               //}
             }
@@ -114,9 +115,9 @@ porousMixed<EvalT>::porousMixed(Teuchos::ParameterList & settings, const int & d
               // loop over x-direction basis
               for (size_t i=0; i<permKLx.getNumTerms(); ++i) {
                 //if ( i + j + k == alpha ) {
-                  KLindices(prog,0) = i;
-                  KLindices(prog,1) = j;
-                  KLindices(prog,2) = k;
+                  KLindices_host(prog,0) = i;
+                  KLindices_host(prog,1) = j;
+                  KLindices_host(prog,2) = k;
                   prog++;
                 //}
               }
@@ -124,6 +125,7 @@ porousMixed<EvalT>::porousMixed(Teuchos::ParameterList & settings, const int & d
           //}
         }
       }
+      Kokkos::deep_copy(KLindices, KLindices_host);
     }
     else {
       // throw an error
@@ -579,14 +581,15 @@ void porousMixed<EvalT>::updateKLPerm(View_EvalT2 KL_Kxx,
   if (foundUQ) {
     size_type maxind = std::min(KLUQcoeffs.extent(0),indices.extent(0));
     if (spaceDim == 1) {
+      auto permKLx_ = permKLx;
       parallel_for("porous KL update perm",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         
         for (size_type k=0; k<maxind; ++k) {
-          ScalarT eval = permKLx.getEval(k);
+          ScalarT eval = permKLx_.getEval(k);
           for (size_type pt=0; pt<xpts.extent(1); ++pt) {
-            ScalarT evec = permKLx.getEvec(k,xpts(elem,pt));
+            ScalarT evec = permKLx_.getEvec(k,xpts(elem,pt));
             KL_Kxx(elem,pt) += KLUQcoeffs(k)*sqrt(eval)*evec;
           }
         }
@@ -594,6 +597,8 @@ void porousMixed<EvalT>::updateKLPerm(View_EvalT2 KL_Kxx,
     }
     else if (spaceDim == 2) {
       auto ypts = wkset->getScalarField("y");
+      auto permKLx_ = permKLx;
+      auto permKLy_ = permKLy;
       parallel_for("porous KL update perm",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
@@ -601,11 +606,11 @@ void porousMixed<EvalT>::updateKLPerm(View_EvalT2 KL_Kxx,
         for (size_type k=0; k<maxind; ++k) {
           int xind = indices(k,0);
           int yind = indices(k,1);
-          ScalarT evalx = permKLx.getEval(xind);
-          ScalarT evaly = permKLy.getEval(yind);
+          ScalarT evalx = permKLx_.getEval(xind);
+          ScalarT evaly = permKLy_.getEval(yind);
           for (size_type pt=0; pt<xpts.extent(1); ++pt) {
-            ScalarT evecx = permKLx.getEvec(xind,xpts(elem,pt));
-            ScalarT evecy = permKLy.getEvec(yind,ypts(elem,pt));
+            ScalarT evecx = permKLx_.getEvec(xind,xpts(elem,pt));
+            ScalarT evecy = permKLy_.getEvec(yind,ypts(elem,pt));
             KL_Kxx(elem,pt) += KLUQcoeffs(k)*sqrt(evalx*evaly)*evecx*evecy;
             KL_Kyy(elem,pt) += KLUQcoeffs(k)*sqrt(evalx*evaly)*evecx*evecy;
           }
@@ -615,6 +620,9 @@ void porousMixed<EvalT>::updateKLPerm(View_EvalT2 KL_Kxx,
     else if (spaceDim == 3) {
       auto ypts = wkset->getScalarField("y");
       auto zpts = wkset->getScalarField("z");
+      auto permKLx_ = permKLx;
+      auto permKLy_ = permKLy;
+      auto permKLz_ = permKLz;
       parallel_for("porous KL update perm",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
@@ -623,13 +631,13 @@ void porousMixed<EvalT>::updateKLPerm(View_EvalT2 KL_Kxx,
           int xind = indices(k,0);
           int yind = indices(k,1);
           int zind = indices(k,2);
-          ScalarT evalx = permKLx.getEval(xind);
-          ScalarT evaly = permKLy.getEval(yind);
-          ScalarT evalz = permKLy.getEval(zind);
+          ScalarT evalx = permKLx_.getEval(xind);
+          ScalarT evaly = permKLy_.getEval(yind);
+          ScalarT evalz = permKLy_.getEval(zind);
           for (size_type pt=0; pt<xpts.extent(1); ++pt) {
-            ScalarT evecx = permKLx.getEvec(xind,xpts(elem,pt));
-            ScalarT evecy = permKLy.getEvec(yind,ypts(elem,pt));
-            ScalarT evecz = permKLz.getEvec(zind,zpts(elem,pt));
+            ScalarT evecx = permKLx_.getEvec(xind,xpts(elem,pt));
+            ScalarT evecy = permKLy_.getEvec(yind,ypts(elem,pt));
+            ScalarT evecz = permKLz_.getEvec(zind,zpts(elem,pt));
             KL_Kxx(elem,pt) += KLUQcoeffs(k)*sqrt(evalx*evaly*evalz)*evecx*evecy*evecz;
             KL_Kyy(elem,pt) += KLUQcoeffs(k)*sqrt(evalx*evaly*evalz)*evecx*evecy*evecz;
             KL_Kxx(elem,pt) += KLUQcoeffs(k)*sqrt(evalx*evaly*evalz)*evecx*evecy*evecz;
@@ -648,14 +656,15 @@ void porousMixed<EvalT>::updateKLPerm(View_EvalT2 KL_Kxx,
     
     size_type maxind = std::min(indices.extent(0), prog+KLStochcoeffs.extent(0));
     if (spaceDim == 1) {
+      auto permKLx_ = permKLx;
       parallel_for("porous KL update perm",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
         
         for (size_type k=prog; k<maxind; ++k) {
-          ScalarT eval = permKLx.getEval(k);
+          ScalarT eval = permKLx_.getEval(k);
           for (size_type pt=0; pt<xpts.extent(1); ++pt) {
-            ScalarT evec = permKLx.getEvec(k,xpts(elem,pt));
+            ScalarT evec = permKLx_.getEvec(k,xpts(elem,pt));
             KL_Kxx(elem,pt) += KLStochcoeffs(k-prog)*sqrt(eval)*evec;
           }
         }
@@ -664,6 +673,8 @@ void porousMixed<EvalT>::updateKLPerm(View_EvalT2 KL_Kxx,
     else if (spaceDim == 2) {
       auto ypts = wkset->getScalarField("y");
       
+      auto permKLx_ = permKLx;
+      auto permKLy_ = permKLy;
       parallel_for("porous KL update perm",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
@@ -671,11 +682,11 @@ void porousMixed<EvalT>::updateKLPerm(View_EvalT2 KL_Kxx,
         for (size_type k=prog; k<maxind; ++k) {
           int xind = indices(k,0);
           int yind = indices(k,1);
-          ScalarT evalx = permKLx.getEval(xind);
-          ScalarT evaly = permKLy.getEval(yind);
+          ScalarT evalx = permKLx_.getEval(xind);
+          ScalarT evaly = permKLy_.getEval(yind);
           for (size_type pt=0; pt<xpts.extent(1); ++pt) {
-            ScalarT evecx = permKLx.getEvec(xind,xpts(elem,pt));
-            ScalarT evecy = permKLy.getEvec(yind,ypts(elem,pt));
+            ScalarT evecx = permKLx_.getEvec(xind,xpts(elem,pt));
+            ScalarT evecy = permKLy_.getEvec(yind,ypts(elem,pt));
             KL_Kxx(elem,pt) += KLStochcoeffs(k-prog)*sqrt(evalx*evaly)*evecx*evecy;
             KL_Kyy(elem,pt) += KLStochcoeffs(k-prog)*sqrt(evalx*evaly)*evecx*evecy;
           }
@@ -685,6 +696,9 @@ void porousMixed<EvalT>::updateKLPerm(View_EvalT2 KL_Kxx,
     else if (spaceDim == 3) {
       auto ypts = wkset->getScalarField("y");
       auto zpts = wkset->getScalarField("z");
+      auto permKLx_ = permKLx;
+      auto permKLy_ = permKLy;
+      auto permKLz_ = permKLz;
       parallel_for("porous KL update perm",
                    RangePolicy<AssemblyExec>(0,wkset->numElem),
                    MRHYDE_LAMBDA (const int elem ) {
@@ -693,13 +707,13 @@ void porousMixed<EvalT>::updateKLPerm(View_EvalT2 KL_Kxx,
           int xind = indices(k,0);
           int yind = indices(k,1);
           int zind = indices(k,2);
-          ScalarT evalx = permKLx.getEval(xind);
-          ScalarT evaly = permKLy.getEval(yind);
-          ScalarT evalz = permKLz.getEval(zind);
+          ScalarT evalx = permKLx_.getEval(xind);
+          ScalarT evaly = permKLy_.getEval(yind);
+          ScalarT evalz = permKLz_.getEval(zind);
           for (size_type pt=0; pt<xpts.extent(1); ++pt) {
-            ScalarT evecx = permKLx.getEvec(xind,xpts(elem,pt));
-            ScalarT evecy = permKLy.getEvec(yind,ypts(elem,pt));
-            ScalarT evecz = permKLz.getEvec(zind,zpts(elem,pt));
+            ScalarT evecx = permKLx_.getEvec(xind,xpts(elem,pt));
+            ScalarT evecy = permKLy_.getEvec(yind,ypts(elem,pt));
+            ScalarT evecz = permKLz_.getEvec(zind,zpts(elem,pt));
             KL_Kxx(elem,pt) += KLStochcoeffs(k-prog)*sqrt(evalx*evaly*evalz)*evecx*evecy*evecz;
             KL_Kyy(elem,pt) += KLStochcoeffs(k-prog)*sqrt(evalx*evaly*evalz)*evecx*evecy*evecz;
             KL_Kzz(elem,pt) += KLStochcoeffs(k-prog)*sqrt(evalx*evaly*evalz)*evecx*evecy*evecz;

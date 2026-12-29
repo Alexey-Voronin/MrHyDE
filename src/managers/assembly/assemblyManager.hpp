@@ -17,6 +17,8 @@
 #include "trilinos.hpp"
 #include "Panzer_DOFManager.hpp"
 #include "Teuchos_LAPACK.hpp"
+#include "Intrepid2_HGRAD_LINE_Cn_FEM.hpp"
+#include "Intrepid2_HVOL_LINE_Cn_FEM.hpp"
 
 #include "preferences.hpp"
 #include "groupMetaData.hpp"
@@ -129,7 +131,7 @@ public:
    *  \param[in] dofs DOF list
    *  \param[in] compute_disc_sens Whether to compute sensitivities
    */
-  void setJacobianConstraints(matrix_RCP & J, const std::vector<LO> & dofs, const bool & compute_disc_sens);
+  void setJacobianConstraints(matrix_RCP & J, const Kokkos::View<LO*,LA_device> & dofs, const bool & compute_disc_sens);
   
   /** \brief Apply Dirichlet boundary conditions to RHS and optionally mass matrix.
    *  \param[in] set Boundary condition set index
@@ -953,6 +955,9 @@ public:
    * @return void
    */
   void buildDatabase(const size_t & block);
+
+  // Line factors at the 1D Gauss points, each key's orientation as a signed permutation and its constant Jacobian
+  void buildTensorResidualData(const size_t & block, Kokkos::View<LO*,AssemblyDevice> database_ids);
   
   /**
    * @brief Write volumetric data for postprocessing or debugging.

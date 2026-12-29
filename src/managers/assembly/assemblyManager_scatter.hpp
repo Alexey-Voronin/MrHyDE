@@ -566,6 +566,39 @@ void AssemblyManager<Node>::scatterRes(const size_t & set, VecViewType res_view,
     });
     
   }
+  else if (!Kokkos::SpaceAccessibility<Kokkos::HostSpace,typename LA_exec::memory_space>::accessible && use_atomics_) {
+    // GPU: one thread per element and run of up to 8 DOFs; the run's loads are issued before its atomic adds, so they overlap
+    const int numElem = LIDs.extent(0), nvar = numDOF.extent(0), nrun = (offsets.extent(1)+7)/8;
+    parallel_for("assembly insert Jac",
+                 RangePolicy<LA_exec>(0,numElem*nvar*nrun),
+                 MRHYDE_LAMBDA (const int i ) {
+      const int elem = i % numElem, n = (i/numElem) % nvar, j0 = 8*(i/(numElem*nvar));
+      const int nd = numDOF(n) - j0;
+      LO rowIndex[8];
+      bool fixed[8];
+      ScalarT val[8];
+#pragma unroll
+      for (int j=0; j<8; j++) {
+        if (j < nd) {
+          const int row = offsets(n,j0+j);
+          rowIndex[j] = LIDs(elem,row);
+          val[j] = -res(elem,row);
+        }
+      }
+#pragma unroll
+      for (int j=0; j<8; j++) {
+        if (j < nd) {
+          fixed[j] = fixedDOF(rowIndex[j]);
+        }
+      }
+#pragma unroll
+      for (int j=0; j<8; j++) {
+        if (j < nd && !fixed[j]) {
+          Kokkos::atomic_add(&(res_view(rowIndex[j],0)), val[j]);
+        }
+      }
+    });
+  }
   else {
     parallel_for("assembly insert Jac",
                  RangePolicy<LA_exec>(0,LIDs.extent(0)),

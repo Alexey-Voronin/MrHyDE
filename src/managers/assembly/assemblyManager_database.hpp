@@ -235,7 +235,7 @@ void AssemblyManager<Node>::identifyVolumetricDatabase(const size_t & block, vec
         for (size_type pt=0; pt<new_jac.extent(0); ++pt) {
           for (size_type d0=0; d0<new_jac.extent(1); ++d0) {
             for (size_type d1=0; d1<new_jac.extent(2); ++d1) {
-              new_jac(pt,d0,d1) = jacobian(e,pt,d0,d1);
+              new_jac(pt,d0,d1) = jacobian_host(e,pt,d0,d1);
             }
           }
         }
@@ -389,8 +389,8 @@ void AssemblyManager<Node>::identifyBoundaryDatabase(const size_t & block, vecto
         for (size_type pt=0; pt<new_jac.extent(0); ++pt) {
           for (size_type d0=0; d0<new_jac.extent(1); ++d0) {
             for (size_type d1=0; d1<new_jac.extent(2); ++d1) {
-              new_jac(pt,d0,d1) = jacobian(e,pt,d0,d1);
-              jnorm += std::abs(jacobian(e,pt,d0,d1));
+              new_jac(pt,d0,d1) = jacobian_host(e,pt,d0,d1);
+              jnorm += std::abs(jacobian_host(e,pt,d0,d1));
             }
           }
         }
@@ -552,7 +552,7 @@ void AssemblyManager<Node>::identifyPhaseVolumetricDatabase(const size_t & block
       for (size_type pt=0; pt<new_jac.extent(0); ++pt) {
         for (size_type d0=0; d0<new_jac.extent(1); ++d0) {
           for (size_type d1=0; d1<new_jac.extent(2); ++d1) {
-            new_jac(pt,d0,d1) = jacobian(e,pt,d0,d1);
+            new_jac(pt,d0,d1) = jacobian_host(e,pt,d0,d1);
           }
         }
       }
@@ -846,6 +846,8 @@ void AssemblyManager<Node>::buildVolumetricDatabase(const size_t & block, vector
   //auto database_orientation_host = create_mirror_view(database_orientation);
   auto database_wts_host = create_mirror_view(database_wts);
   
+  vector<View_Sc2::host_mirror_type> grp_wts_host(groups[block].size());
+  vector<Kokkos::View<LO*,AssemblyDevice>::host_mirror_type> grp_ids_host(groups[block].size());
   for (size_t e=0; e<first_users.size(); ++e) {
     size_t refgrp = first_users[e].first;
     size_t refelem = first_users[e].second;
@@ -866,19 +868,18 @@ void AssemblyManager<Node>::buildVolumetricDatabase(const size_t & block, vector
     //deep_copy(orientations_host, groups[block][refgrp]->orientation);
     //database_orientation_host(e) = orientations_host(refelem);
     
-    database_ids_host(e) = groups[block][refgrp]->localElemID(refelem);
-    
-    // Get the wts on the host
-    View_Sc2 twts("temp physical wts",groups[block][refgrp]->numElem, database_wts.extent(1));
-    vector<View_Sc2> tmpip;
-    disc->getPhysicalIntegrationData(groupData[block], groups[block][refgrp]->localElemID, tmpip, twts);
-    
-    //auto wts_host = groups[block][refgrp]->wts;
-    auto wts_host = create_mirror_view(twts);
-    deep_copy(wts_host, twts);
+    // Get the wts on the host, once per reference group
+    if (grp_ids_host[refgrp].extent(0) == 0) {
+      grp_ids_host[refgrp] = create_mirror_view_and_copy(HostMem(), groups[block][refgrp]->localElemID);
+      View_Sc2 twts("temp physical wts",groups[block][refgrp]->numElem, database_wts.extent(1));
+      vector<View_Sc2> tmpip;
+      disc->getPhysicalIntegrationData(groupData[block], groups[block][refgrp]->localElemID, tmpip, twts);
+      grp_wts_host[refgrp] = create_mirror_view_and_copy(HostMem(), twts);
+    }
+    database_ids_host(e) = grp_ids_host[refgrp](refelem);
     
     for (size_type pt=0; pt<database_wts_host.extent(1); ++pt) {
-      database_wts_host(e,pt) = wts_host(refelem,pt);
+      database_wts_host(e,pt) = grp_wts_host[refgrp](refelem,pt);
     }
     
   }
@@ -899,6 +900,9 @@ void AssemblyManager<Node>::buildVolumetricDatabase(const size_t & block, vector
   groupData[block]->database_basis_grad = tbasis_grad;
   groupData[block]->database_basis_div = tbasis_div;
   groupData[block]->database_basis_curl = tbasis_curl;
+  if (!Kokkos::SpaceAccessibility<Kokkos::HostSpace,AssemblyMem>::accessible) {
+    this->buildTensorResidualData(block, database_ids);
+  }
   
   if (groupData[block]->build_face_terms) {
     for (size_type side=0; side<groupData[block]->num_sides; side++) {
@@ -1254,7 +1258,7 @@ void AssemblyManager<Node>::buildBoundaryDatabase(const size_t & block, vector<s
     size_t refelem = first_boundary_users[e].second;
     
     Kokkos::View<LO*,AssemblyDevice> database_localID("tmp local elem id",1);
-    database_localID(0) = boundary_groups[block][refgrp]->localElemID(refelem);
+    Kokkos::deep_copy(database_localID, Kokkos::subview(boundary_groups[block][refgrp]->localElemID, std::make_pair(refelem, refelem+1)));
     
     // Boundary group localElemIDs are process-local (not block-local), so use the
     // nodes and orientations stored on the BoundaryGroup rather than looking them up by ID
@@ -1677,4 +1681,282 @@ void AssemblyManager<Node>::writeVolumetricData(const size_t & block, vector<vec
   }
 }
 
+// ========================================================================================
+// Order-2 hex E residual from 1D tables (maxwell::volumeResidualETensor)
+// ========================================================================================
 
+template<class Node>
+void AssemblyManager<Node>::buildTensorResidualData(const size_t & block, Kokkos::View<LO*,AssemblyDevice> database_ids) {
+  
+  auto gd = groupData[block];
+  gd->tensor_hex = TensorHexData();
+  constexpr int p = 2, NO = p, NC = p+1, NQ = 3, NP = NQ*NQ*NQ, NE = 3*NO*NC*NC, NB = 3*NC*NO*NO;
+  const size_t nk = database_ids.extent(0);
+  if (gd->dimension != 3 || gd->cell_topo->getKey() != shards::Hexahedron<8>::key || nk == 0 || nk > 4096 ||
+      (int)gd->ref_ip.extent(0) != NP) {
+    return;
+  }
+  int bE = -1, bB = -1;
+  for (size_t i=0; i<gd->basis_pointers.size(); ++i) {
+    const string name = gd->basis_pointers[i]->getName();
+    if (bE < 0 && name == "Intrepid2_HCURL_HEX_In_FEM" && gd->basis_pointers[i]->getDegree() == p) {
+      bE = i;
+    }
+    if (bB < 0 && name == "Intrepid2_HDIV_HEX_In_FEM" && gd->basis_pointers[i]->getDegree() == p) {
+      bB = i;
+    }
+  }
+  if (bE < 0 || bB < 0) {
+    return;
+  }
+  
+  // The volume points must be the tensor product of one line rule, x fastest
+  auto ip = Kokkos::create_mirror_view_and_copy(HostMem(), gd->ref_ip);
+  Kokkos::DynRankView<double,HostDevice> pts("tensor 1D points", NQ, 1);
+  for (int q=0; q<NQ; ++q) {
+    pts(q,0) = ip(q,0);
+  }
+  for (int q3=0; q3<NQ; ++q3) {
+    for (int q2=0; q2<NQ; ++q2) {
+      for (int q1=0; q1<NQ; ++q1) {
+        const int pt = q1 + NQ*(q2 + NQ*q3);
+        if (ip(pt,0) != pts(q1,0) || ip(pt,1) != pts(q2,0) || ip(pt,2) != pts(q3,0)) {
+          return;
+        }
+      }
+    }
+  }
+  
+  // The line factors Intrepid2 multiplies in Basis_HCURL_HEX_In_FEM and Basis_HDIV_HEX_In_FEM
+  Intrepid2::Basis_HGRAD_LINE_Cn_FEM<HostDevice> line(p, Intrepid2::POINTTYPE_EQUISPACED);
+  Intrepid2::Basis_HVOL_LINE_Cn_FEM<HostDevice> bubble(p-1, Intrepid2::POINTTYPE_GAUSS);
+  Kokkos::DynRankView<double,HostDevice> lv("line values", NC, NQ), ld("line derivatives", NC, NQ, 1), bv("bubble values", NO, NQ);
+  line.getValues(lv, pts, Intrepid2::OPERATOR_VALUE);
+  line.getValues(ld, pts, Intrepid2::OPERATOR_GRAD);
+  bubble.getValues(bv, pts, Intrepid2::OPERATOR_VALUE);
+  
+  // Reference values (and E curls) rebuilt from the factors, in Intrepid2's ordinal order
+  vector<double> rE(NE*NP*3, 0.0), rC(NE*NP*3, 0.0), rB(NB*NP*3, 0.0);
+  auto at = [](vector<double> & v, int f, int pt, int d) -> double & { return v[(f*NP + pt)*3 + d]; };
+  for (int q3=0; q3<NQ; ++q3) {
+    for (int q2=0; q2<NQ; ++q2) {
+      for (int q1=0; q1<NQ; ++q1) {
+        const int pt = q1 + NQ*(q2 + NQ*q3);
+        for (int c=0; c<NC; ++c) {
+          for (int b=0; b<NC; ++b) {
+            for (int a=0; a<NO; ++a) {
+              const int f = a + NO*(b + NC*c);
+              at(rE,f,pt,0) = bv(a,q1)*lv(b,q2)*lv(c,q3);
+              at(rC,f,pt,1) = bv(a,q1)*lv(b,q2)*ld(c,q3,0);
+              at(rC,f,pt,2) = -bv(a,q1)*ld(b,q2,0)*lv(c,q3);
+            }
+          }
+        }
+        for (int c=0; c<NC; ++c) {
+          for (int b=0; b<NO; ++b) {
+            for (int a=0; a<NC; ++a) {
+              const int f = 18 + a + NC*(b + NO*c);
+              at(rE,f,pt,1) = lv(a,q1)*bv(b,q2)*lv(c,q3);
+              at(rC,f,pt,0) = -lv(a,q1)*bv(b,q2)*ld(c,q3,0);
+              at(rC,f,pt,2) = ld(a,q1,0)*bv(b,q2)*lv(c,q3);
+            }
+          }
+        }
+        for (int c=0; c<NO; ++c) {
+          for (int b=0; b<NC; ++b) {
+            for (int a=0; a<NC; ++a) {
+              const int f = 36 + a + NC*(b + NC*c);
+              at(rE,f,pt,2) = lv(a,q1)*lv(b,q2)*bv(c,q3);
+              at(rC,f,pt,0) = lv(a,q1)*ld(b,q2,0)*bv(c,q3);
+              at(rC,f,pt,1) = -ld(a,q1,0)*lv(b,q2)*bv(c,q3);
+            }
+          }
+        }
+        for (int c=0; c<NO; ++c) {
+          for (int b=0; b<NO; ++b) {
+            for (int a=0; a<NC; ++a) {
+              at(rB, a + NC*(b + NO*c), pt, 0) = lv(a,q1)*bv(b,q2)*bv(c,q3);
+            }
+          }
+        }
+        for (int c=0; c<NO; ++c) {
+          for (int b=0; b<NC; ++b) {
+            for (int a=0; a<NO; ++a) {
+              at(rB, 12 + a + NO*(b + NC*c), pt, 1) = bv(a,q1)*lv(b,q2)*bv(c,q3);
+            }
+          }
+        }
+        for (int c=0; c<NC; ++c) {
+          for (int b=0; b<NO; ++b) {
+            for (int a=0; a<NO; ++a) {
+              at(rB, 24 + a + NO*(b + NO*c), pt, 2) = bv(a,q1)*bv(b,q2)*lv(c,q3);
+            }
+          }
+        }
+      }
+    }
+  }
+  
+  // Each key's Jacobian, constant on its element, and its orientation as a signed permutation probed through Intrepid2
+  DRV nodes = disc->getMyNodes(block, database_ids);
+  DRV jac("tensor jacobian", nk, NP, 3, 3), jinv("tensor jacobian inverse", nk, NP, 3, 3), jdet("tensor jacobian det", nk, NP);
+  Intrepid2::CellTools<PHX::Device::execution_space>::setJacobian(jac, gd->ref_ip, nodes, *(gd->cell_topo));
+  Intrepid2::CellTools<PHX::Device::execution_space>::setJacobianDet(jdet, jac);
+  Intrepid2::CellTools<PHX::Device::execution_space>::setJacobianInv(jinv, jac);
+  auto jac_h = Kokkos::create_mirror_view_and_copy(HostMem(), jac);
+  auto jinv_h = Kokkos::create_mirror_view_and_copy(HostMem(), jinv);
+  auto jdet_h = Kokkos::create_mirror_view_and_copy(HostMem(), jdet);
+  Kokkos::DynRankView<Intrepid2::Orientation,PHX::Device> ort("tensor orientations", nk);
+  disc->getPhysicalOrientations(gd, database_ids, ort, true);
+  auto probe = [&](const int b, const int n) {
+    DRV in("orientation probe", nk, n, n, 3), out("oriented probe", nk, n, n, 3);
+    auto in_h = Kokkos::create_mirror_view(in);
+    Kokkos::deep_copy(in_h, 0.0);
+    for (size_t k=0; k<nk; ++k) {
+      for (int j=0; j<n; ++j) {
+        in_h(k,j,j,0) = 1.0;
+      }
+    }
+    Kokkos::deep_copy(in, in_h);
+    Intrepid2::OrientationTools<PHX::Device::execution_space>::modifyBasisByOrientation(out, in, ort, gd->basis_pointers[b].get());
+    return Kokkos::create_mirror_view_and_copy(HostMem(), out);
+  };
+  auto cE = probe(bE, NE);
+  auto cB = probe(bB, NB);
+  
+  Kokkos::View<int**,AssemblyDevice> srcE("tensor E slots", nk, NE), srcB("tensor B slots", nk, NB);
+  View_Sc2 sgnE("tensor E signs", nk, NE), sgnB("tensor B signs", nk, NB);
+  View_Sc3 tjinv("tensor J^{-1}", nk, 3, 3), tjdj("tensor J/det J", nk, 3, 3);
+  auto srcE_h = Kokkos::create_mirror_view(srcE);
+  auto srcB_h = Kokkos::create_mirror_view(srcB);
+  auto sgnE_h = Kokkos::create_mirror_view(sgnE);
+  auto sgnB_h = Kokkos::create_mirror_view(sgnB);
+  auto tjinv_h = Kokkos::create_mirror_view(tjinv);
+  auto tjdj_h = Kokkos::create_mirror_view(tjdj);
+  auto permutation = [&](decltype(cE) & C, const int n, const size_t k, decltype(srcE_h) & src, decltype(sgnE_h) & sgn) {
+    vector<int> used(n, 0);
+    for (int j=0; j<n; ++j) {
+      int found = -1;
+      for (int i=0; i<n; ++i) {
+        const double v = C(k,i,j,0);
+        if (std::abs(v) > 0.5) {
+          if (found >= 0 || std::abs(std::abs(v) - 1.0) > 1.0e-12) {
+            return false;
+          }
+          found = i;
+        }
+        else if (std::abs(v) > 1.0e-12) {
+          return false;
+        }
+      }
+      if (found < 0 || used[found]++) {
+        return false;
+      }
+      src(k,j) = found;
+      sgn(k,j) = C(k,found,j,0) > 0.0 ? 1.0 : -1.0;
+    }
+    return true;
+  };
+  for (size_t k=0; k<nk; ++k) {
+    double jmax = 0.0;
+    for (int i=0; i<3; ++i) {
+      for (int j=0; j<3; ++j) {
+        jmax = std::max(jmax, std::abs(jac_h(k,0,i,j)));
+      }
+    }
+    for (int pt=1; pt<NP; ++pt) {
+      for (int i=0; i<3; ++i) {
+        for (int j=0; j<3; ++j) {
+          if (std::abs(jac_h(k,pt,i,j) - jac_h(k,0,i,j)) > 1.0e-13*jmax) {
+            return;
+          }
+        }
+      }
+    }
+    for (int i=0; i<3; ++i) {
+      for (int j=0; j<3; ++j) {
+        tjinv_h(k,i,j) = jinv_h(k,0,i,j);
+        tjdj_h(k,i,j) = jac_h(k,0,i,j)/jdet_h(k,0);
+      }
+    }
+    if (!permutation(cE, NE, k, srcE_h, sgnE_h) || !permutation(cB, NB, k, srcB_h, sgnB_h)) {
+      return;
+    }
+  }
+  
+  // Self-check: the physical, oriented tables of every key rebuilt from the factors must match the database
+  auto tE = Kokkos::create_mirror_view_and_copy(HostMem(), gd->database_basis[bE]);
+  auto tC = Kokkos::create_mirror_view_and_copy(HostMem(), gd->database_basis_curl[bE]);
+  auto tB = Kokkos::create_mirror_view_and_copy(HostMem(), gd->database_basis[bB]);
+  if (tE.extent(0) != nk || tE.extent(1) != (size_t)NE || tE.extent(2) != (size_t)NP || tC.extent(1) != (size_t)NE ||
+      tB.extent(1) != (size_t)NB || tB.extent(3) != 3) {
+    return;
+  }
+  double maxdiff = 0.0, maxval = 0.0;
+  auto compare = [&](decltype(tE) & table, vector<double> & ref, const int n, decltype(srcE_h) & src,
+                     decltype(sgnE_h) & sgn, const bool covariant, const size_t k) {
+    for (int j=0; j<n; ++j) {
+      for (int pt=0; pt<NP; ++pt) {
+        for (int d=0; d<3; ++d) {
+          double v = 0.0;
+          for (int m=0; m<3; ++m) {
+            v += (covariant ? tjinv_h(k,m,d) : tjdj_h(k,d,m))*at(ref,j,pt,m);
+          }
+          const double t = table(k,src(k,j),pt,d);
+          maxdiff = std::max(maxdiff, std::abs(sgn(k,j)*v - t));
+          maxval = std::max(maxval, std::abs(t));
+        }
+      }
+    }
+  };
+  for (size_t k=0; k<nk; ++k) {
+    compare(tE, rE, NE, srcE_h, sgnE_h, true, k);
+    compare(tC, rC, NE, srcE_h, sgnE_h, false, k);
+    compare(tB, rB, NB, srcB_h, sgnB_h, false, k);
+  }
+  if (!(maxdiff <= 1.0e-12*maxval)) {
+    debugger->print("**** Tensor E residual data rejected on block " + std::to_string(block) + ": table mismatch " +
+                    std::to_string(maxdiff/maxval));
+    return;
+  }
+  
+  View_Sc2 tline("tensor line values", NC, NQ), tdline("tensor line derivatives", NC, NQ), tbubble("tensor bubble values", NO, NQ);
+  auto tline_h = Kokkos::create_mirror_view(tline);
+  auto tdline_h = Kokkos::create_mirror_view(tdline);
+  auto tbubble_h = Kokkos::create_mirror_view(tbubble);
+  for (int q=0; q<NQ; ++q) {
+    for (int a=0; a<NC; ++a) {
+      tline_h(a,q) = lv(a,q);
+      tdline_h(a,q) = ld(a,q,0);
+    }
+    for (int a=0; a<NO; ++a) {
+      tbubble_h(a,q) = bv(a,q);
+    }
+  }
+  Kokkos::deep_copy(tline, tline_h);
+  Kokkos::deep_copy(tdline, tdline_h);
+  Kokkos::deep_copy(tbubble, tbubble_h);
+  Kokkos::deep_copy(srcE, srcE_h);
+  Kokkos::deep_copy(srcB, srcB_h);
+  Kokkos::deep_copy(sgnE, sgnE_h);
+  Kokkos::deep_copy(sgnB, sgnB_h);
+  Kokkos::deep_copy(tjinv, tjinv_h);
+  Kokkos::deep_copy(tjdj, tjdj_h);
+  
+  TensorHexData & th = gd->tensor_hex;
+  th.tableE = gd->database_basis[bE];
+  th.tableCurlE = gd->database_basis_curl[bE];
+  th.tableB = gd->database_basis[bB];
+  th.line = tline;
+  th.dline = tdline;
+  th.bubble = tbubble;
+  th.srcE = srcE;
+  th.srcB = srcB;
+  th.sgnE = sgnE;
+  th.sgnB = sgnB;
+  th.jinv = tjinv;
+  th.jdj = tjdj;
+  th.ok = true;
+  debugger->print("**** Tensor E residual data built on block " + std::to_string(block) + ": " + std::to_string(nk) +
+                  " keys, table mismatch " + std::to_string(maxdiff/maxval));
+}

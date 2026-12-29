@@ -111,11 +111,15 @@ View_Sc2 MeshInterface::getElementCenters(DRV nodes, topo_RCP & reftopo) {
   
   typedef Intrepid2::CellTools<PHX::Device::execution_space> CellTools;
 
-  DRV tmp_refCenter("cell center", dimension);
-  CellTools::getReferenceCellCenter(tmp_refCenter, *reftopo);
+  // Computed on the host and copied: Intrepid2's device version of this call faults on CUDA
+  Kokkos::DynRankView<double,HostDevice> tmp_refCenter("cell center", dimension);
+  Intrepid2::CellTools<HostDevice>::getReferenceCellCenter(tmp_refCenter, *reftopo);
   DRV refCenter("cell center", 1, dimension);
-  auto cent_sv = subview(refCenter,0, ALL());
-  deep_copy(cent_sv, tmp_refCenter);
+  auto refCenter_host = Kokkos::create_mirror_view(refCenter);
+  for (int d=0; d<dimension; ++d) {
+    refCenter_host(0,d) = tmp_refCenter(d);
+  }
+  deep_copy(refCenter, refCenter_host);
   DRV tmp_centers("tmp physical cell centers", nodes.extent(0), 1, dimension);
   CellTools::mapToPhysicalFrame(tmp_centers, refCenter, nodes, *reftopo);
   View_Sc2 centers("physics cell centers", nodes.extent(0), dimension);

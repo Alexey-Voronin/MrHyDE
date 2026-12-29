@@ -67,7 +67,7 @@ namespace MrHyDE {
           maxent_ = std::max(maxent_,nnz);
         }
       }
-      deep_copy(nnz_host,nnz_row_);
+      deep_copy(nnz_row_,nnz_host);
 
       // Allocate and fill in values and columns
       values_ = View_Sc3("values",numelem,numrows,maxent_);
@@ -99,7 +99,6 @@ namespace MrHyDE {
     KOKKOS_INLINE_FUNCTION
     ~Sparse3DView() {};
     
-    KOKKOS_INLINE_FUNCTION
     size_type size() const {
       auto nnz_host = create_mirror_view(nnz_row_);
       deep_copy(nnz_host,nnz_row_);
@@ -133,17 +132,20 @@ namespace MrHyDE {
     }
     
     void setLocalColumns(Kokkos::View<int**,AssemblyDevice> offsets, Kokkos::View<int*,AssemblyDevice> numDOF) {
+      auto columns = columns_;
+      auto local_columns = local_columns_;
+      auto nnz_row = nnz_row_;
       parallel_for("get mass",
                     RangePolicy<AssemblyExec>(0,columns_.extent(0)),
                     MRHYDE_LAMBDA (const size_type elem ) {
         for (size_type var=0; var<numDOF.extent(0); var++) {
           for (int i=0; i<numDOF(var); i++ ) {
             LO localrow = offsets(var,i);
-            for (size_type k=0; k<nnz_row_(elem,localrow); ++k ) {
+            for (size_type k=0; k<nnz_row(elem,localrow); ++k ) {
               for (int j=0; j<numDOF(var); j++ ) {                    
                 size_type localcol = offsets(var,j);
-                if (columns_(elem,localrow,k) == localcol) {
-                  local_columns_(elem,localrow,k) = j;
+                if (columns(elem,localrow,k) == localcol) {
+                  local_columns(elem,localrow,k) = j;
                 }
               }
             }

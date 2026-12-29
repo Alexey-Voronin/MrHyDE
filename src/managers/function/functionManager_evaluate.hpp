@@ -58,6 +58,66 @@ Vista<EvalT> FunctionManager<EvalT>::evaluate(const string & fname, const string
 template<class EvalT>
 void FunctionManager<EvalT>::evaluate( const size_t & findex, const size_t & tindex, const size_t & bindex) {
   
+  Branch<EvalT> & br = forests_[findex].trees_[tindex].branches_[bindex];
+  if (br.is_geo_) {
+    // The outermost coordinate-only node of an evaluation is computed into a copy at its group's second evaluation and reused after
+    if (!geo_active_ && wkset->geo_group >= 0 && !wkset->isOnSide && !wkset->isOnPoint) {
+      const std::pair<int,int> key(wkset->geo_block, wkset->geo_group);
+      auto it = br.geo_cache_.find(key);
+      if (it != br.geo_cache_.end()) {
+        br.viewdata_Sc_ = it->second;
+        return;
+      }
+      View_Sc2 copy;
+      if (br.geo_seen_.count(key) > 0) {
+        copy = this->geoCopy(forests_[findex].dim0_, forests_[findex].dim1_);
+      }
+      const bool keep = copy.data() != nullptr;
+      br.geo_seen_.insert(key);
+      br.viewdata_Sc_ = keep ? copy : br.viewdata_Sc_own_;
+      {
+        BoolFlagGuard guard(geo_active_);
+        this->evaluateBranch(findex, tindex, bindex);
+      }
+      if (keep) {
+        br.geo_cache_[key] = br.viewdata_Sc_;
+      }
+      return;
+    }
+    br.viewdata_Sc_ = br.viewdata_Sc_own_;
+  }
+  this->evaluateBranch(findex, tindex, bindex);
+}
+
+template<class EvalT>
+View_Sc2 FunctionManager<EvalT>::geoCopy(const size_t & dim0, const size_t & dim1) {
+  // Beyond this many bytes of kept copies, groups are recomputed at every evaluation as before
+  const size_t max_bytes = size_t(4) << 30;
+  const size_t small = size_t(1) << 20, chunk = size_t(4) << 20;
+  const size_t n = dim0*dim1;
+  if (geo_bytes_ + n*sizeof(ScalarT) > max_bytes) {
+    return View_Sc2();
+  }
+  geo_bytes_ += n*sizeof(ScalarT);
+  if (n >= small) {
+    return View_Sc2(Kokkos::view_alloc(Kokkos::WithoutInitializing, "group copy"), dim0, dim1);
+  }
+  if (geo_chunks_.empty() || geo_chunk_used_ + n > geo_chunks_.back().extent(0)) {
+    geo_chunks_.push_back(View_Sc1(Kokkos::view_alloc(Kokkos::WithoutInitializing, "group copies"), chunk));
+    geo_chunk_used_ = 0;
+  }
+  View_Sc2 copy(geo_chunks_.back().data() + geo_chunk_used_, dim0, dim1);
+  geo_chunk_used_ += n;
+  return copy;
+}
+
+//////////////////////////////////////////////////////////////////////////////////////
+// Evaluate one branch from its dependencies
+//////////////////////////////////////////////////////////////////////////////////////
+
+template<class EvalT>
+void FunctionManager<EvalT>::evaluateBranch( const size_t & findex, const size_t & tindex, const size_t & bindex) {
+  
   //if (!forests_[findex].trees_[tindex].branches_[bindex].isConstant) {
     if (forests_[findex].trees_[tindex].branches_[bindex].is_leaf_) {
       if (forests_[findex].trees_[tindex].branches_[bindex].is_workset_data_) {
@@ -126,7 +186,34 @@ void FunctionManager<EvalT>::evaluate( const size_t & findex, const size_t & tin
     else {
       bool isAD = forests_[findex].trees_[tindex].branches_[bindex].is_AD_;
       bool isView = forests_[findex].trees_[tindex].branches_[bindex].is_view_;
-      for (size_t k=0; k<forests_[findex].trees_[tindex].branches_[bindex].dep_list_.size(); k++) {
+      // A leading run of non-AD scalars joined by times or divide is multiplied here in the same order, then filled once
+      size_t kstart = 0;
+      if (isView) {
+        auto & br = forests_[findex].trees_[tindex].branches_[bindex];
+        ScalarT fold = 0.0;
+        while (kstart < br.dep_list_.size()) {
+          const string & op = br.dep_ops_[kstart];
+          auto & term = forests_[findex].trees_[tindex].branches_[br.dep_list_[kstart]];
+          bool foldable = !term.is_view_ && !term.is_AD_ &&
+                          ((kstart == 0 && op == "") || (kstart > 0 && (op == "times" || op == "divide")));
+          if (!foldable) {
+            break;
+          }
+          this->evaluate(findex, tindex, br.dep_list_[kstart]);
+          ScalarT val = forests_[findex].trees_[tindex].branches_[br.dep_list_[kstart]].data_Sc_;
+          fold = kstart == 0 ? val : (op == "times" ? fold*val : fold/val);
+          kstart++;
+        }
+        if (kstart > 0) {
+          if (isAD) {
+            this->evaluateOpSToV(br.viewdata_, fold, "");
+          }
+          else {
+            this->evaluateOpSToV(br.viewdata_Sc_, fold, "");
+          }
+        }
+      }
+      for (size_t k=kstart; k<forests_[findex].trees_[tindex].branches_[bindex].dep_list_.size(); k++) {
         
         int dep = forests_[findex].trees_[tindex].branches_[bindex].dep_list_[k];
         this->evaluate(findex, tindex, dep);
@@ -232,6 +319,7 @@ void FunctionManager<EvalT>::evaluate( const size_t & findex, const size_t & tin
 // Evaluate an operator
 //////////////////////////////////////////////////////////////////////////////////////
 
+// One thread per element in the operators below: a team per element would leave most of its threads idle on a GPU
 template<class EvalT> 
 template<class T1, class T2>
 void FunctionManager<EvalT>::evaluateOpVToV(T1 data, T2 tdata, const string & op) {
@@ -241,132 +329,120 @@ void FunctionManager<EvalT>::evaluateOpVToV(T1 data, T2 tdata, const string & op
   
   if (op == "") {
     parallel_for("funcman evaluate equals",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = tdata(elem,pt);
       }
     });
   }
   else if (op == "plus") {
     parallel_for("funcman evaluate plus",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) += tdata(elem,pt);
       }
     });
   }
   else if (op == "minus") {
     parallel_for("funcman evaluate minus",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) += -tdata(elem,pt);
       }
     });
   }
   else if (op == "times") {
     parallel_for("funcman evaluate times",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) *= tdata(elem,pt);
       }
     });
   }
   else if (op == "divide") {
     parallel_for("funcman evaluate divide",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) /= tdata(elem,pt);
       }
     });
   }
   else if (op == "power") {
     parallel_for("funcman evaluate power",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = pow(data(elem,pt),tdata(elem,pt));
       }
     });
   }
   else if (op == "sin") {
     parallel_for("funcman evaluate sin",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = sin(tdata(elem,pt));
       }
     });
   }
   else if (op == "cos") {
     parallel_for("funcman evaluate cos",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = cos(tdata(elem,pt));
       }
     });
   }
   else if (op == "tan") {
     parallel_for("funcman evaluate tan",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = tan(tdata(elem,pt));
       }
     });
   }
   else if (op == "exp") {
     parallel_for("funcman evaluate exp",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = exp(tdata(elem,pt));
       }
     });
   }
   else if (op == "log") {
     parallel_for("funcman evaluate log",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = log(tdata(elem,pt));
       }
     });
   }
   else if (op == "abs") {
     parallel_for("funcman evaluate abs",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (tdata(elem,pt) < 0.0) {
           data(elem,pt) = -tdata(elem,pt);
         }
@@ -459,11 +535,10 @@ void FunctionManager<EvalT>::evaluateOpVToV(T1 data, T2 tdata, const string & op
   }
   else if (op == "lt") {
     parallel_for("funcman evaluate lt",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) < tdata(elem,pt)) {
           data(elem,pt) = 1.0;
         }
@@ -475,11 +550,10 @@ void FunctionManager<EvalT>::evaluateOpVToV(T1 data, T2 tdata, const string & op
   }
   else if (op == "lte") {
     parallel_for("funcman evaluate lte",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) <= tdata(elem,pt)) {
           data(elem,pt) = 1.0;
         }
@@ -491,11 +565,10 @@ void FunctionManager<EvalT>::evaluateOpVToV(T1 data, T2 tdata, const string & op
   }
   else if (op == "gt") {
     parallel_for("funcman evaluate gt",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) > tdata(elem,pt)) {
           data(elem,pt) = 1.0;
         }
@@ -507,11 +580,10 @@ void FunctionManager<EvalT>::evaluateOpVToV(T1 data, T2 tdata, const string & op
   }
   else if (op == "gte") {
     parallel_for("funcman evaluate gte",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) >= tdata(elem,pt)) {
           data(elem,pt) = 1.0;
         }
@@ -523,11 +595,10 @@ void FunctionManager<EvalT>::evaluateOpVToV(T1 data, T2 tdata, const string & op
   }
   else if (op == "sqrt") {
     parallel_for("funcman evaluate sqrt",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (tdata(elem,pt) <= 0.0) {
           data(elem,pt) = 0.0;
         }
@@ -539,44 +610,40 @@ void FunctionManager<EvalT>::evaluateOpVToV(T1 data, T2 tdata, const string & op
   }
   else if (op == "sinh") {
     parallel_for("funcman evaluate sinh",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = sinh(tdata(elem,pt));
       }
     });
   }
   else if (op == "cosh") {
     parallel_for("funcman evaluate cosh",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = cosh(tdata(elem,pt));
       }
     });
   }
   else if (op == "tanh") {
     parallel_for("funcman evaluate cosh",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = tanh(tdata(elem,pt));
       }
     });
   }
   else if (op == "sech") {
     parallel_for("funcman evaluate cosh",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = min(data.extent(1),tdata.extent(1));
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = 1.0/cosh(tdata(elem,pt));
       }
     });
@@ -598,176 +665,160 @@ void FunctionManager<EvalT>::evaluateOpParamToV(T1 data, T2 tdata, const int & p
   
   if (op == "") {
     parallel_for("funcman evaluate equals",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = tdata(pIndex);
       }
     });
   }
   else if (op == "plus") {
     parallel_for("funcman evaluate plus",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) += tdata(pIndex);
       }
     });
   }
   else if (op == "minus") {
     parallel_for("funcman evaluate minus",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) += -tdata(pIndex);
       }
     });
   }
   else if (op == "times") {
     parallel_for("funcman evaluate times",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) *= tdata(pIndex);
       }
     });
   }
   else if (op == "divide") {
     parallel_for("funcman evaluate divide",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) /= tdata(pIndex);
       }
     });
   }
   else if (op == "power") {
     parallel_for("funcman evaluate power",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = pow(data(elem,pt),tdata(pIndex));
       }
     });
   }
   else if (op == "sin") {
     parallel_for("funcman evaluate sin",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = sin(tdata(pIndex));
       }
     });
   }
   else if (op == "cos") {
     parallel_for("funcman evaluate cos",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = cos(tdata(pIndex));
       }
     });
   }
   else if (op == "sinh") {
     parallel_for("funcman evaluate sinh",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = sinh(tdata(pIndex));
       }
     });
   }
   else if (op == "cosh") {
     parallel_for("funcman evaluate cosh",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = cosh(tdata(pIndex));
       }
     });
   }
   else if (op == "tan") {
     parallel_for("funcman evaluate tan",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = tan(tdata(pIndex));
       }
     });
   }
   else if (op == "tanh") {
     parallel_for("funcman evaluate tan",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = tanh(tdata(pIndex));
       }
     });
   }
   else if (op == "sech") {
     parallel_for("funcman evaluate tan",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = 1.0/cosh(tdata(pIndex));
       }
     });
   }
   else if (op == "exp") {
     parallel_for("funcman evaluate exp",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = exp(tdata(pIndex));
       }
     });
   }
   else if (op == "log") {
     parallel_for("funcman evaluate log",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = log(tdata(pIndex));
       }
     });
   }
   else if (op == "sqrt") {
     parallel_for("funcman evaluate sqrt",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if(tdata(pIndex) <= 0.) {
           data(elem,pt) = 0.;
         } else {
@@ -778,11 +829,10 @@ void FunctionManager<EvalT>::evaluateOpParamToV(T1 data, T2 tdata, const int & p
   }
   else if (op == "abs") {
     parallel_for("funcman evaluate abs",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (tdata(pIndex) < 0.0) {
           data(elem,pt) = -tdata(pIndex);
         }
@@ -861,11 +911,10 @@ void FunctionManager<EvalT>::evaluateOpParamToV(T1 data, T2 tdata, const int & p
   }
   else if (op == "lt") {
     parallel_for("funcman evaluate lt",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) < tdata(pIndex)) {
           data(elem,pt) = 1.0;
         }
@@ -877,11 +926,10 @@ void FunctionManager<EvalT>::evaluateOpParamToV(T1 data, T2 tdata, const int & p
   }
   else if (op == "lte") {
     parallel_for("funcman evaluate lte",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) <= tdata(pIndex)) {
           data(elem,pt) = 1.0;
         }
@@ -893,11 +941,10 @@ void FunctionManager<EvalT>::evaluateOpParamToV(T1 data, T2 tdata, const int & p
   }
   else if (op == "gt") {
     parallel_for("funcman evaluate gt",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) > tdata(pIndex)) {
           data(elem,pt) = 1.0;
         }
@@ -909,11 +956,10 @@ void FunctionManager<EvalT>::evaluateOpParamToV(T1 data, T2 tdata, const int & p
   }
   else if (op == "gte") {
     parallel_for("funcman evaluate gte",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) >= tdata(pIndex)) {
           data(elem,pt) = 1.0;
         }
@@ -940,55 +986,50 @@ void FunctionManager<EvalT>::evaluateOpSToV(T1 data, T2 & tdata_, const string &
   
   if (op == "") {
     parallel_for("funcman evaluate equals",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = tdata;
       }
     });
   }
   else if (op == "plus") {
     parallel_for("funcman evaluate plus",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) += tdata;
       }
     });
   }
   else if (op == "minus") {
     parallel_for("funcman evaluate minus",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) += -tdata;
       }
     });
   }
   else if (op == "times") {
     parallel_for("funcman evaluate times",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) *= tdata;
       }
     });
   }
   else if (op == "divide") {
     parallel_for("funcman evaluate divide",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) /= tdata;
       }
     });
@@ -1011,11 +1052,10 @@ void FunctionManager<EvalT>::evaluateOpSToV(T1 data, T2 & tdata_, const string &
     if (useUnrolled) {
       const int n = static_cast<int>(pscalar);
       parallel_for("funcman evaluate power int",
-                   TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                   MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-        int elem = team.league_rank();
+                   RangePolicy<AssemblyExec>(0,dim0),
+                   MRHYDE_LAMBDA (const int elem ) {
         size_t dim1 = data.extent(1);
-        for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+        for (size_type pt=0; pt<dim1; pt++ ) {
           auto base = data(elem,pt);
           auto acc = base;
           for (int j=1; j<n; ++j) {
@@ -1027,11 +1067,10 @@ void FunctionManager<EvalT>::evaluateOpSToV(T1 data, T2 & tdata_, const string &
     }
     else {
       parallel_for("funcman evaluate power",
-                   TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                   MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-        int elem = team.league_rank();
+                   RangePolicy<AssemblyExec>(0,dim0),
+                   MRHYDE_LAMBDA (const int elem ) {
         size_t dim1 = data.extent(1);
-        for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+        for (size_type pt=0; pt<dim1; pt++ ) {
           data(elem,pt) = pow(data(elem,pt),tdata);
         }
       });
@@ -1039,110 +1078,100 @@ void FunctionManager<EvalT>::evaluateOpSToV(T1 data, T2 & tdata_, const string &
   }
   else if (op == "sin") {
     parallel_for("funcman evaluate sin",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = sin(tdata);
       }
     });
   }
   else if (op == "cos") {
     parallel_for("funcman evaluate cos",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = cos(tdata);
       }
     });
   }
   else if (op == "tan") {
     parallel_for("funcman evaluate tan",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = tan(tdata);
       }
     });
   }
   else if (op == "tanh") {
     parallel_for("funcman evaluate tan",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = tanh(tdata);
       }
     });
   }
   else if (op == "sech") {
     parallel_for("funcman evaluate tan",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = 1.0/cosh(tdata);
       }
     });
   }
   else if (op == "sinh") {
     parallel_for("funcman evaluate sinh",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = sinh(tdata);
       }
     });
   }
   else if (op == "cosh") {
     parallel_for("funcman evaluate cosh",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = cosh(tdata);
       }
     });
   }
   else if (op == "exp") {
     parallel_for("funcman evaluate exp",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = exp(tdata);
       }
     });
   }
   else if (op == "log") {
     parallel_for("funcman evaluate log",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         data(elem,pt) = log(tdata);
       }
     });
   }
   else if (op == "sqrt") {
     parallel_for("funcman evaluate sqrt",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if(tdata < 0) {
           data(elem,pt) = 0.0;
         } else {
@@ -1153,11 +1182,10 @@ void FunctionManager<EvalT>::evaluateOpSToV(T1 data, T2 & tdata_, const string &
   }
   else if (op == "abs") {
     parallel_for("funcman evaluate abs",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (tdata < 0.0) {
           data(elem,pt) = -tdata;
         }
@@ -1235,11 +1263,10 @@ void FunctionManager<EvalT>::evaluateOpSToV(T1 data, T2 & tdata_, const string &
   }
   else if (op == "lt") {
     parallel_for("funcman evaluate lt",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) < tdata) {
           data(elem,pt) = 1.0;
         }
@@ -1251,11 +1278,10 @@ void FunctionManager<EvalT>::evaluateOpSToV(T1 data, T2 & tdata_, const string &
   }
   else if (op == "lte") {
     parallel_for("funcman evaluate lte",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) <= tdata) {
           data(elem,pt) = 1.0;
         }
@@ -1267,11 +1293,10 @@ void FunctionManager<EvalT>::evaluateOpSToV(T1 data, T2 & tdata_, const string &
   }
   else if (op == "gt") {
     parallel_for("funcman evaluate gt",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) > tdata) {
           data(elem,pt) = 1.0;
         }
@@ -1283,11 +1308,10 @@ void FunctionManager<EvalT>::evaluateOpSToV(T1 data, T2 & tdata_, const string &
   }
   else if (op == "gte") {
     parallel_for("funcman evaluate gte",
-                 TeamPolicy<AssemblyExec>(dim0, Kokkos::AUTO, VECTORSIZE),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
+                 RangePolicy<AssemblyExec>(0,dim0),
+                 MRHYDE_LAMBDA (const int elem ) {
       size_t dim1 = data.extent(1);
-      for (size_type pt=team.team_rank(); pt<dim1; pt+=team.team_size() ) {
+      for (size_type pt=0; pt<dim1; pt++ ) {
         if (data(elem,pt) >= tdata) {
           data(elem,pt) = 1.0;
         }

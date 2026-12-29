@@ -79,7 +79,10 @@ Teuchos::RCP<Tpetra::MultiVector<ScalarT,LO,GO,Node> > ParameterManager<Node>::g
 
 template<class Node>
 Teuchos::RCP<Tpetra::MultiVector<ScalarT,LO,GO,Node> > ParameterManager<Node>::getDiscretizedParamsDotOver() {
-  return Teuchos::rcp(new LA_MultiVector(param_overlapped_map,1));
+  if (param_dot_over.is_null()) {
+    param_dot_over = Teuchos::rcp(new LA_MultiVector(param_overlapped_map,1));
+  }
+  return param_dot_over;
 }
 
 // ========================================================================================

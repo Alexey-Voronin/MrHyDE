@@ -193,7 +193,7 @@ typedef Kokkos::View<ScalarT*****,AssemblyDevice> View_Sc5;
 typedef Teuchos::RCP<const shards::CellTopology> topo_RCP;
 //typedef Teuchos::RCP<Intrepid2::Basis<PHX::Device::execution_space, double, double > > basis_RCP;
 
-typedef Teuchos::RCP<Intrepid2::Basis<HostDevice> > basis_RCP;
+typedef Teuchos::RCP<Intrepid2::Basis<PHX::Device> > basis_RCP;
 
 #include <exception>
 
@@ -230,5 +230,9 @@ std::cout << "]" << std::endl;
 #endif
 
 #if !defined(MRHYDE_LAMBDA)
+#if defined(MrHyDE_ASSEMBLYSPACE_CUDA) || defined(MrHyDE_SOLVERSPACE_CUDA)
+#define MRHYDE_LAMBDA KOKKOS_LAMBDA
+#else
 #define MRHYDE_LAMBDA [&]
+#endif
 #endif

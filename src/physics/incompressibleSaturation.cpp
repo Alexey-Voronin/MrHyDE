@@ -96,6 +96,8 @@ void incompressibleSaturation<EvalT>::volumeResidual() {
   auto wts = wkset->wts;
   auto res = wkset->res;
   auto varlist = wkset->varlist;
+  ScalarT phi_ = phi;
+  auto fluxes_vol_ = fluxes_vol;
 
   // The flux storage is (numElem,numip,eqn,dimension)
   
@@ -118,8 +120,8 @@ void incompressibleSaturation<EvalT>::volumeResidual() {
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
-            res(elem,off(dof)) += phi*dSi_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,iEqn,0)*basis_grad(elem,dof,pt,0) 
+            res(elem,off(dof)) += phi_*dSi_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,iEqn,0)*basis_grad(elem,dof,pt,0) 
                 + source_i(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -135,9 +137,9 @@ void incompressibleSaturation<EvalT>::volumeResidual() {
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
-            res(elem,off(dof)) += phi*dSi_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,iEqn,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,iEqn,1)*basis_grad(elem,dof,pt,1)
+            res(elem,off(dof)) += phi_*dSi_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,iEqn,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,iEqn,1)*basis_grad(elem,dof,pt,1)
                 + source_i(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -153,10 +155,10 @@ void incompressibleSaturation<EvalT>::volumeResidual() {
                    MRHYDE_LAMBDA (const int elem ) {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
-            res(elem,off(dof)) += phi*dSi_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,iEqn,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,iEqn,1)*basis_grad(elem,dof,pt,1)
-                + fluxes_vol(elem,pt,iEqn,2)*basis_grad(elem,dof,pt,2)
+            res(elem,off(dof)) += phi_*dSi_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,iEqn,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,iEqn,1)*basis_grad(elem,dof,pt,1)
+                + fluxes_vol_(elem,pt,iEqn,2)*basis_grad(elem,dof,pt,2)
                 + source_i(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -217,6 +219,7 @@ void incompressibleSaturation<EvalT>::computeFluxVector() {
   // The volume fluxes are defined in terms of the state
 
   auto fluxes = fluxes_vol;
+  int S_num_ = S_num;
   // these are always needed
   auto ux = functionManager->evaluate("ux","ip");
   auto f_w = functionManager->evaluate("f_w","ip");
@@ -230,7 +233,7 @@ void incompressibleSaturation<EvalT>::computeFluxVector() {
 
         // S equation -- F_x = f_w ux
 
-        fluxes(elem,pt,S_num,0) = f_w(elem,pt)*ux(elem,pt);
+        fluxes(elem,pt,S_num_,0) = f_w(elem,pt)*ux(elem,pt);
 
       }
     });
@@ -246,8 +249,8 @@ void incompressibleSaturation<EvalT>::computeFluxVector() {
 
         // S equation -- F_x = f_w ux F_y = f_w uy
 
-        fluxes(elem,pt,S_num,0) = f_w(elem,pt)*ux(elem,pt);
-        fluxes(elem,pt,S_num,1) = f_w(elem,pt)*uy(elem,pt);
+        fluxes(elem,pt,S_num_,0) = f_w(elem,pt)*ux(elem,pt);
+        fluxes(elem,pt,S_num_,1) = f_w(elem,pt)*uy(elem,pt);
 
       }
     });
@@ -264,9 +267,9 @@ void incompressibleSaturation<EvalT>::computeFluxVector() {
 
         // S equation -- F_x = f_w ux F_y = f_w uy f_w F_z = uz
 
-        fluxes(elem,pt,S_num,0) = f_w(elem,pt)*ux(elem,pt);
-        fluxes(elem,pt,S_num,1) = f_w(elem,pt)*uy(elem,pt);
-        fluxes(elem,pt,S_num,2) = f_w(elem,pt)*uz(elem,pt);
+        fluxes(elem,pt,S_num_,0) = f_w(elem,pt)*ux(elem,pt);
+        fluxes(elem,pt,S_num_,1) = f_w(elem,pt)*uy(elem,pt);
+        fluxes(elem,pt,S_num_,2) = f_w(elem,pt)*uz(elem,pt);
 
       }
     });

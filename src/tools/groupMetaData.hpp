@@ -112,6 +112,7 @@ namespace MrHyDE {
     vector<View_Sc4> database_side_basis, database_side_basis_grad;
     vector<vector<View_Sc4> > database_face_basis, database_face_basis_grad;
     View_Sc2 database_wts, phase_database_wts;
+    TensorHexData tensor_hex;                                   // set by AssemblyManager::buildTensorResidualData
     View_Sc2 database_x, database_y, database_z;
     View_Sc2 phase_database_u, phase_database_v, phase_database_w;
 

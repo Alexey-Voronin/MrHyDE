@@ -164,6 +164,9 @@ public:
    * @brief Build (or rebuild) the explicit mass matrix and its diagonal for one set.
    */
   void buildExplicitMass(const size_t & set);
+
+  // A set whose assembled explicit mass nothing applies: degree-1 Chebyshev uses only the diagonal
+  bool explicitMassUnused(const size_t & set) const;
   
   /**
    * @brief Add the averaged-loss term dt/2*M_c to the explicit mass of the loss set.
@@ -664,6 +667,7 @@ public:
   vector<vector<vector<ScalarT>>> scalarInitialValues;   // Initial state per set/block/var
   
   vector<Teuchos::RCP<LA_MultiVector>> fixedDOF_soln; // Stores fixed DOF solutions
+  vector<vector<Kokkos::View<LO*,LA_device> > > point_dof_lids; // Point Dirichlet rows [set][block], built on first use
   vector<Teuchos::RCP<LA_MultiVector>> invdiagMass;   // Inverse diagonal mass matrices per set
   vector<Teuchos::RCP<LA_MultiVector>> diagMass;       // Diagonal mass matrices per set
   vector<matrix_RCP> explicitMass;                     // Explicit mass matrices
@@ -672,6 +676,9 @@ public:
   vector<ExplicitMassInverse> explicitMassInv;             // Mass inverse per set, set by setupExplicitSplit
   vector<vector<vector_RCP> > explicitChebWork;            // Chebyshev workspace per set: d, q, then their overlapped copies
   matrix_RCP explicitCurl;                                 // C_h of 'exact B update', set by buildExplicitCurl
+  vector<vector_RCP> explicitLinRes;                       // explicitLinearResidual's overlapped residual per set, kept across calls
+  vector_RCP explicitLinParamZero;                         // explicitLinearResidual's zero parameter vector, kept across calls
+  vector<vector_RCP> explicitGateRes;                      // checkExplicitSourceGate's owned residual per set, kept across calls
   
   Teuchos::RCP<LA_MultiVector> diagParamMass; // Diagonal mass for parameters
   matrix_RCP paramMass;                      // Parameter mass matrix
@@ -691,11 +698,13 @@ public:
   vector<vector_RCP> res_over;           // Overlapped residuals
   vector<vector_RCP> du;                 // Newton increment
   vector<vector_RCP> du_over;            // Overlapped Newton increment
+  vector<vector_RCP> nl_res, nl_res_over, nl_du, nl_du_over; // Forward Newton work vectors per set, kept across calls
   vector<vector_RCP> restart_solution;   // Stored restart state
   vector<vector_RCP> restart_adjoint_solution; // Stored restart adjoint
 
   vector<vector_RCP> q_pcg, z_pcg, p_pcg, r_pcg; // PCG storage
   vector<vector_RCP> p_pcg_over, q_pcg_over;     // Overlapped PCG storage
+  vector<vector<vector_RCP> > stage_vectors;     // Stage solutions per set for multi-stage tableaus, kept across steps (an allocation fences a GPU)
   
   vector<Kokkos::View<ScalarT**,HostDevice> > butcher_A; // RK A-matrix
   vector<Kokkos::View<ScalarT*,HostDevice> > butcher_b;  // RK b-vector

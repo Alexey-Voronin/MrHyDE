@@ -236,6 +236,14 @@ namespace MrHyDE {
     Kokkos::View<AD32***,AssemblyDevice> paramvals_KVAD32_ALL;
 #endif
 
+    Kokkos::View<int*,AssemblyDevice> sacado_types;            // sacadoizeParams inputs, kept across calls
+    Kokkos::View<size_t*,AssemblyDevice> sacado_lengths;
+    Kokkos::View<size_t**,AssemblyDevice> sacado_seed;
+    Kokkos::View<ScalarT***,AssemblyDevice> sacado_vals;
+    Kokkos::View<ScalarT***,AssemblyDevice>::host_mirror_type sacado_vals_host;
+    std::vector<int> sacado_types_last;                        // paramtypes when the inputs were built
+    std::vector<size_t> sacado_lengths_last;                   // Parameter lengths when the inputs were built
+
     Kokkos::View<ScalarT**,AssemblyDevice> paramdot_KV;        // Time derivative of parameters
 #ifndef MrHyDE_NO_AD
     Kokkos::View<AD**,AssemblyDevice> paramdot_KVAD;           // AD version of parameter derivatives
@@ -348,6 +356,7 @@ namespace MrHyDE {
     vector_RCP off_control;                                    // 1 on the rows outside control_map
     vector_RCP off_field;                                      // Initial field on the rows outside control_map; null when it is 0 there
     vector_RCP param_slab, param_slab_over;                    // One slab on every owned / overlapped row
+    vector_RCP param_dot_over;                                 // Zero parameter time derivative; nothing reads it
     int param_slab_index = -1;                                 // Slab param_slab holds; -1: refill on next access
 
   };

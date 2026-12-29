@@ -17,6 +17,12 @@ project(mrhyde
   LANGUAGES NONE  # Defined below after reading in compilers
 )
 
+# A CUDA Trilinos runs FindCUDAToolkit inside find_package, which needs C and CXX: pass CMAKE_CXX_COMPILER
+IF(CMAKE_CXX_COMPILER)
+  enable_language(C)
+  enable_language(CXX)
+ENDIF()
+
 find_package(Trilinos REQUIRED)
 
 IF(NOT Trilinos_FOUND)

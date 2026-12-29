@@ -124,6 +124,7 @@ basis_pointers(basis_pointers_), phase_basis_pointers(phase_basis_pointers_) {
   set_butcher_A = vector<Kokkos::View<ScalarT**,AssemblyDevice> >(numSets);
   set_butcher_b = vector<Kokkos::View<ScalarT*,AssemblyDevice> >(numSets);
   set_butcher_c = vector<Kokkos::View<ScalarT*,AssemblyDevice> >(numSets);
+  set_butcher_c_host = vector<View_Sc1::host_mirror_type>(numSets);
   
 #if defined(MrHyDE_ASSEMBLYSPACE_CUDA)
   maxTeamSize = 256 / VECTORSIZE;
@@ -542,15 +543,18 @@ void Workset<ScalarT>::resetResidual() {
   Teuchos::TimeMonitor resettimer(*worksetResetTimer);
   
   if (isInitialized) {
-    size_t maxRes_ = maxRes;
-    parallel_for("wkset reset res",
-                 TeamPolicy<AssemblyExec>(res.extent(0), Kokkos::AUTO),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
-      for (size_type dof=team.team_rank(); dof<maxRes_; dof+=team.team_size() ) {
-        res(elem,dof) = 0.0;
-      }
-    });
+    // Asynchronous memset in stream order (no fence); a team per element is bound by the GPU's block-launch rate
+    Kokkos::deep_copy(AssemblyExec(), res, 0.0);
+  }
+}
+
+template<>
+void Workset<ScalarT>::resetResidual(const int & numrows) {
+  Teuchos::TimeMonitor resettimer(*worksetResetTimer);
+  
+  if (isInitialized) {
+    size_t nrows = std::min((size_t)numrows, (size_t)res.extent(0));
+    Kokkos::deep_copy(AssemblyExec(), subview(res, std::make_pair((size_t)0, nrows), ALL()), 0.0);
   }
 }
 
@@ -561,12 +565,32 @@ void Workset<EvalT>::resetResidual() {
   if (isInitialized) {
     size_t maxRes_ = maxRes;
     ScalarT zero = 0.0;
+    auto res_ = res;
     parallel_for("wkset reset res",
                  TeamPolicy<AssemblyExec>(res.extent(0), Kokkos::AUTO),
                  MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
       int elem = team.league_rank();
       for (size_type dof=team.team_rank(); dof<maxRes_; dof+=team.team_size() ) {
-        res(elem,dof) = zero;
+        res_(elem,dof) = zero;
+      }
+    });
+  }
+}
+
+template<class EvalT>
+void Workset<EvalT>::resetResidual(const int & numrows) {
+  Teuchos::TimeMonitor resettimer(*worksetResetTimer);
+  
+  if (isInitialized) {
+    size_t maxRes_ = maxRes;
+    ScalarT zero = 0.0;
+    auto res_ = res;
+    parallel_for("wkset reset res",
+                 TeamPolicy<AssemblyExec>(std::min((size_t)numrows, (size_t)res.extent(0)), Kokkos::AUTO),
+                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
+      int elem = team.league_rank();
+      for (size_type dof=team.team_rank(); dof<maxRes_; dof+=team.team_size() ) {
+        res_(elem,dof) = zero;
       }
     });
   }
@@ -583,9 +607,11 @@ void Workset<ScalarT>::computeSolnTransientSeeded(const size_t & set,
                                                   View_Sc4 u_prev,
                                                   View_Sc4 u_stage,
                                                   const int & seedwhat,
-                                                  const int & index) {
+                                                  const int & index,
+                                                  const int & numrows) {
   
   Teuchos::TimeMonitor seedtimer(*worksetComputeSolnSeededTimer);
+  const size_type nrows = numrows >= 0 ? std::min((size_type)numrows, (size_type)u.extent(0)) : (size_type)u.extent(0);
   
   // These need to be set locally to be available to AssemblyDevice
   ScalarT dt = deltat;
@@ -615,6 +641,7 @@ void Workset<ScalarT>::computeSolnTransientSeeded(const size_t & set,
         int pvardof = phase_numDOF[set][var]; // number of dofs for this variable
         int ptotdof = phase_totalDOF[set]; // total for this set
         
+        int phase_numElem_ = phase_numElem;
         parallel_for("wkset transient sol seedwhat 1",
                      TeamPolicy<AssemblyExec>(cu.extent(0), Kokkos::AUTO, VECTORSIZE),
                      MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
@@ -623,7 +650,7 @@ void Workset<ScalarT>::computeSolnTransientSeeded(const size_t & set,
           ScalarT alpha_u = b_A(stage,stage)/b_b(stage);
           ScalarT timewt = one/dt/b_b(stage);
           ScalarT alpha_t = BDF(0)*timewt;
-          for (size_type pelem=0; pelem<phase_numElem; pelem++ ) {
+          for (size_type pelem=0; pelem<phase_numElem_; pelem++ ) {
             for (size_type dof=team.team_rank(); dof<vardof; dof+=team.team_size() ) {
               for (size_type pdof=0; pdof<pvardof; pdof++ ) { // might cause issue with mixed types
                 size_type ind0 = pelem*totdof*ptotdof + dof*ptotdof + pdof;
@@ -661,15 +688,15 @@ void Workset<ScalarT>::computeSolnTransientSeeded(const size_t & set,
         auto cu_stage = subview(u_stage,ALL(),var,ALL(),ALL());
         int vardof = numDOF[set][var]; // number of dofs for this variable
         
+        // One thread per element: a team per element would leave most of its threads idle on a GPU
         parallel_for("wkset transient sol seedwhat 1",
-                     TeamPolicy<AssemblyExec>(cu.extent(0), Kokkos::AUTO, VECTORSIZE),
-                     MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-          int elem = team.league_rank();
+                     RangePolicy<AssemblyExec>(0,nrows),
+                     MRHYDE_LAMBDA (const size_type elem ) {
           ScalarT beta_u, beta_t;
           ScalarT alpha_u = b_A(stage,stage)/b_b(stage);
           ScalarT timewt = one/dt/b_b(stage);
           ScalarT alpha_t = BDF(0)*timewt;
-          for (size_type dof=team.team_rank(); dof<vardof; dof+=team.team_size() ) {
+          for (size_type dof=0; dof<vardof; dof++ ) {
             // Get the stage solution
             ScalarT stageval = cu(elem,dof);
             // Compute the evaluating solution
@@ -702,10 +729,11 @@ void Workset<ScalarT>::computeSolnTransientSeeded(const size_t & set,
         int vardof = numDOF[set][var]; // number of dofs for this variable
         int totdof = totalDOF[set]; // total for this set
         
+        int phase_numElem_ = phase_numElem;
         parallel_for("wkset steady soln",
                      RangePolicy<AssemblyExec>(0,u.extent(0)),
                      MRHYDE_LAMBDA (const size_type elem ) {
-          for (size_type pelem=0; pelem<phase_numElem; pelem++ ) {
+          for (size_type pelem=0; pelem<phase_numElem_; pelem++ ) {
             for (size_type dof=0; dof<vardof; dof++ ) {
               for (size_type pdof=0; pdof<pvardof; pdof++ ) { // might cause issue with mixed types
                 size_type ind0 = pelem*totdof*ptotdof + dof*ptotdof + pdof;
@@ -724,7 +752,7 @@ void Workset<ScalarT>::computeSolnTransientSeeded(const size_t & set,
         int vardof = numDOF[set][var]; // number of dofs for this variable
         
         parallel_for("wkset steady soln",
-                     RangePolicy<AssemblyExec>(0,u.extent(0)),
+                     RangePolicy<AssemblyExec>(0,nrows),
                      MRHYDE_LAMBDA (const size_type elem ) {
           for (size_type dof=0; dof<vardof; dof++ ) {
             u_AD(elem,dof) = cu(elem,dof);
@@ -744,7 +772,8 @@ void Workset<EvalT>::computeSolnTransientSeeded(const size_t & set,
                                                 View_Sc4 u_prev,
                                                 View_Sc4 u_stage,
                                                 const int & seedwhat,
-                                                const int & index) {
+                                                const int & index,
+                                                const int &) {
   
   Teuchos::TimeMonitor seedtimer(*worksetComputeSolnSeededTimer);
   
@@ -777,6 +806,7 @@ void Workset<EvalT>::computeSolnTransientSeeded(const size_t & set,
           int ptotdof = phase_totalDOF[set]; // total for this set
           auto poff = subview(phase_set_offsets[set],var,ALL());
           
+          int phase_numElem_ = phase_numElem;
           parallel_for("wkset transient sol seedwhat 1",
                        TeamPolicy<AssemblyExec>(cu.extent(0), Kokkos::AUTO, VECTORSIZE),
                        MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
@@ -786,7 +816,7 @@ void Workset<EvalT>::computeSolnTransientSeeded(const size_t & set,
             ScalarT timewt = one/dt/b_b(stage);
             ScalarT alpha_t = BDF(0)*timewt;
             EvalT dummyval = 0.0;
-            for (size_type pelem=0; pelem<phase_numElem; pelem++ ) {
+            for (size_type pelem=0; pelem<phase_numElem_; pelem++ ) {
               for (size_type dof=team.team_rank(); dof<vardof; dof+=team.team_size() ) {
                 for (size_type pdof=0; pdof<pvardof; pdof++ ) { // might cause issue with mixed types
                   size_type ind0 = pelem*totdof*ptotdof + dof*ptotdof + pdof;
@@ -886,6 +916,7 @@ void Workset<EvalT>::computeSolnTransientSeeded(const size_t & set,
           int ptotdof = phase_totalDOF[set]; // total for this set
           auto poff = subview(phase_set_offsets[set],var,ALL());
           
+          int phase_numElem_ = phase_numElem;
           parallel_for("wkset transient sol seedwhat 1",
                        TeamPolicy<AssemblyExec>(cu.extent(0), Kokkos::AUTO, VECTORSIZE),
                        MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
@@ -895,7 +926,7 @@ void Workset<EvalT>::computeSolnTransientSeeded(const size_t & set,
             ScalarT timewt = one/dt/b_b(stage);
             ScalarT alpha_t = BDF(0)*timewt;
             EvalT dummyval = 0.0;
-            for (size_type pelem=0; pelem<phase_numElem; pelem++ ) {
+            for (size_type pelem=0; pelem<phase_numElem_; pelem++ ) {
               for (size_type dof=team.team_rank(); dof<vardof; dof+=team.team_size() ) {
                 for (size_type pdof=0; pdof<pvardof; pdof++ ) { // might cause issue with mixed types
                   size_type ind0 = pelem*totdof*ptotdof + dof*ptotdof + pdof;
@@ -1019,6 +1050,7 @@ void Workset<EvalT>::computeSolnTransientSeeded(const size_t & set,
           int ptotdof = phase_totalDOF[set]; // total for this set
           auto poff = subview(phase_set_offsets[set],var,ALL());
           
+          int phase_numElem_ = phase_numElem;
           parallel_for("wkset transient sol seedwhat 1",
                        TeamPolicy<AssemblyExec>(cu.extent(0), Kokkos::AUTO, VECTORSIZE),
                        MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
@@ -1028,7 +1060,7 @@ void Workset<EvalT>::computeSolnTransientSeeded(const size_t & set,
             ScalarT timewt = one/dt/b_b(stage);
             ScalarT alpha_t = BDF(0)*timewt;
             EvalT dummyval = 0.0;
-            for (size_type pelem=0; pelem<phase_numElem; pelem++ ) {
+            for (size_type pelem=0; pelem<phase_numElem_; pelem++ ) {
               for (size_type dof=team.team_rank(); dof<vardof; dof+=team.team_size() ) {
                 for (size_type pdof=0; pdof<pvardof; pdof++ ) { // might cause issue with mixed types
                   size_type ind0 = pelem*totdof*ptotdof + dof*ptotdof + pdof;
@@ -1138,6 +1170,7 @@ void Workset<EvalT>::computeSolnTransientSeeded(const size_t & set,
           int pvardof = phase_numDOF[set][var]; // number of dofs for this variable
           int ptotdof = phase_totalDOF[set]; // total for this set
           
+          int phase_numElem_ = phase_numElem;
           parallel_for("wkset transient sol seedwhat 1",
                        TeamPolicy<AssemblyExec>(cu.extent(0), Kokkos::AUTO, VECTORSIZE),
                        MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
@@ -1146,7 +1179,7 @@ void Workset<EvalT>::computeSolnTransientSeeded(const size_t & set,
             ScalarT alpha_u = b_A(stage,stage)/b_b(stage);
             ScalarT timewt = one/dt/b_b(stage);
             ScalarT alpha_t = BDF(0)*timewt;
-            for (size_type pelem=0; pelem<phase_numElem; pelem++ ) {
+            for (size_type pelem=0; pelem<phase_numElem_; pelem++ ) {
               for (size_type dof=team.team_rank(); dof<vardof; dof+=team.team_size() ) {
                 for (size_type pdof=0; pdof<pvardof; pdof++ ) { // might cause issue with mixed types
                   size_type ind0 = pelem*totdof*ptotdof + dof*ptotdof + pdof;
@@ -1232,11 +1265,12 @@ void Workset<EvalT>::computeSolnTransientSeeded(const size_t & set,
         int pvardof = phase_numDOF[set][var]; // number of dofs for this variable
         int ptotdof = phase_totalDOF[set]; // total for this set
         
+        int phase_numElem_ = phase_numElem;
         parallel_for("wkset transient sol seedwhat 1",
                      TeamPolicy<AssemblyExec>(cu.extent(0), Kokkos::AUTO, VECTORSIZE),
                      MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
           int elem = team.league_rank();
-          for (size_type pelem=0; pelem<phase_numElem; pelem++ ) {
+          for (size_type pelem=0; pelem<phase_numElem_; pelem++ ) {
             for (size_type dof=team.team_rank(); dof<vardof; dof+=team.team_size() ) {
               for (size_type pdof=0; pdof<pvardof; pdof++ ) { // might cause issue with mixed types
                 size_type ind0 = pelem*totdof*ptotdof + dof*ptotdof + pdof;
@@ -1292,10 +1326,11 @@ void Workset<ScalarT>::computeSolnSteadySeeded(const size_t & set,
       int pvardof = phase_numDOF[set][var]; // number of dofs for this variable
       int ptotdof = phase_totalDOF[set]; // total for this set
       auto poff = subview(phase_set_offsets[set],var,ALL());
+      int phase_numElem_ = phase_numElem;
       parallel_for("wkset steady soln",
                    RangePolicy<AssemblyExec>(0,u.extent(0)),
                    MRHYDE_LAMBDA (const size_type elem ) {
-        for (size_type pelem=0; pelem<phase_numElem; pelem++ ) {
+        for (size_type pelem=0; pelem<phase_numElem_; pelem++ ) {
           for (size_type dof=0; dof<vardof; dof++ ) {
             for (size_type pdof=0; pdof<pvardof; pdof++ ) { // might cause issue with mixed types
               size_type ind0 = pelem*totdof*ptotdof + dof*ptotdof + pdof;
@@ -1341,11 +1376,12 @@ void Workset<EvalT>::computeSolnSteadySeeded(const size_t & set,
         int ptotdof = phase_totalDOF[set]; // total for this set
         
         auto poff = subview(phase_set_offsets[set],var,ALL());
+        int phase_numElem_ = phase_numElem;
         parallel_for("wkset steady soln",
                      RangePolicy<AssemblyExec>(0,u.extent(0)),
                      MRHYDE_LAMBDA (const size_type elem ) {
           EvalT dummyval = 0.0;
-          for (size_type pelem=0; pelem<phase_numElem; pelem++ ) {
+          for (size_type pelem=0; pelem<phase_numElem_; pelem++ ) {
             for (size_type dof=0; dof<vardof; dof++ ) {
               for (size_type pdof=0; pdof<pvardof; pdof++ ) { // might cause issue with mixed types
                 size_type ind0 = pelem*totdof*ptotdof + dof*ptotdof + pdof;
@@ -1384,10 +1420,11 @@ void Workset<EvalT>::computeSolnSteadySeeded(const size_t & set,
         int pvardof = phase_numDOF[set][var]; // number of dofs for this variable
         int ptotdof = phase_totalDOF[set]; // total for this set
         auto poff = subview(phase_set_offsets[set],var,ALL());
+        int phase_numElem_ = phase_numElem;
         parallel_for("wkset steady soln",
                      RangePolicy<AssemblyExec>(0,u.extent(0)),
                      MRHYDE_LAMBDA (const size_type elem ) {
-          for (size_type pelem=0; pelem<phase_numElem; pelem++ ) {
+          for (size_type pelem=0; pelem<phase_numElem_; pelem++ ) {
             for (size_type dof=0; dof<vardof; dof++ ) {
               for (size_type pdof=0; pdof<pvardof; pdof++ ) { // might cause issue with mixed types
                 size_type ind0 = pelem*totdof*ptotdof + dof*ptotdof + pdof;
@@ -1479,6 +1516,35 @@ void Workset<EvalT>::computeParamSteadySeeded(View_Sc3 param,
     //Kokkos::fence();
   }
   
+}
+
+////////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////////////////////////////////////////////////////
+
+template<class EvalT>
+bool Workset<EvalT>::getVolumeFieldSource(const string & label, View_EvalT2 & solvals,
+                                          CompressedView<View_Sc4> & cbasis, int & component) {
+  if (isOnSide || isOnPoint || phase_dimension > 0) {
+    return false;
+  }
+  size_t ind = 0;
+  while (ind<soln_fields.size() && soln_fields[ind].expression_ != label) {
+    ++ind;
+  }
+  if (ind == soln_fields.size() || soln_fields[ind].variable_type_ != "solution") {
+    return false;
+  }
+  const string & dtype = soln_fields[ind].derivative_type_;
+  if (!(dtype == "" || (dtype == "time" && isTransient))) {
+    return false;
+  }
+  size_t sindex = soln_fields[ind].set_index_;
+  size_t vindex = soln_fields[ind].variable_index_;
+  size_t solindex = sol_vals_index[sindex][vindex];
+  solvals = (dtype == "time") ? sol_dot_vals[solindex] : sol_vals[solindex];
+  cbasis = basis[set_usebasis[sindex][vindex]];
+  component = soln_fields[ind].component_;
+  return component < (int)cbasis.extent(3);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////
@@ -1576,20 +1642,16 @@ void Workset<EvalT>::evaluateSolutionField(const int & fieldnum) {
       }
       else {
         auto sbasis = basis_div[basis_id];
-        size_t teamSize = std::min(maxTeamSize,sbasis.extent(2));
         
+        // One thread per (element, point): a team per element would leave most GPU lanes idle
         parallel_for("wkset soln ip HGRAD",
-                     TeamPolicy<AssemblyExec>(sbasis.extent(0), teamSize, VECTORSIZE),
-                     MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-          int elem = team.league_rank();
-          for (size_type pt=team.team_rank(); pt<sbasis.extent(2); pt+=team.team_size() ) {
-            fielddata(elem,pt) = solvals(elem,0)*sbasis(elem,0,pt);
-          }
+                     MDRangePolicy<AssemblyExec,Kokkos::Rank<2> >({0,0},{(int)sbasis.extent(0),(int)sbasis.extent(2)}),
+                     MRHYDE_LAMBDA (const int elem, const int pt ) {
+          EvalT val = solvals(elem,0)*sbasis(elem,0,pt);
           for (size_type dof=1; dof<sbasis.extent(1); dof++ ) {
-            for (size_type pt=team.team_rank(); pt<sbasis.extent(2); pt+=team.team_size() ) {
-              fielddata(elem,pt) += solvals(elem,dof)*sbasis(elem,dof,pt);
-            }
+            val += solvals(elem,dof)*sbasis(elem,dof,pt);
           }
+          fielddata(elem,pt) = val;
         });
       }
     }
@@ -1620,7 +1682,6 @@ void Workset<EvalT>::evaluateSolutionField(const int & fieldnum) {
         }
       }
       
-      size_t teamSize = std::min(maxTeamSize,sbasis.extent(2));
       size_type basis_dim = sbasis.extent(3);
       
       if (component >= basis_dim) {
@@ -1689,17 +1750,13 @@ void Workset<EvalT>::evaluateSolutionField(const int & fieldnum) {
       }
       else {
         parallel_for("wkset soln ip HGRAD",
-                     TeamPolicy<AssemblyExec>(sbasis.extent(0), teamSize, VECTORSIZE),
-                     MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-          int elem = team.league_rank();
-          for (size_type pt=team.team_rank(); pt<sbasis.extent(2); pt+=team.team_size() ) {
-            fielddata(elem,pt) = solvals(elem,0)*sbasis(elem,0,pt,component);
-          }
+                     MDRangePolicy<AssemblyExec,Kokkos::Rank<2> >({0,0},{(int)sbasis.extent(0),(int)sbasis.extent(2)}),
+                     MRHYDE_LAMBDA (const int elem, const int pt ) {
+          EvalT val = solvals(elem,0)*sbasis(elem,0,pt,component);
           for (size_type dof=1; dof<sbasis.extent(1); dof++ ) {
-            for (size_type pt=team.team_rank(); pt<sbasis.extent(2); pt+=team.team_size() ) {
-              fielddata(elem,pt) += solvals(elem,dof)*sbasis(elem,dof,pt,component);
-            }
+            val += solvals(elem,dof)*sbasis(elem,dof,pt,component);
           }
+          fielddata(elem,pt) = val;
         });
       }
     }
@@ -1775,20 +1832,15 @@ void Workset<EvalT>::evaluateSideSolutionField(const int & fieldnum) {
     
     if (side_soln_fields[fieldnum].derivative_type_.find("div") !=std::string::npos) {
       auto sbasis = basis_div[basis_id];
-      size_t teamSize = std::min(maxTeamSize,sbasis.extent(2));
-      
+      // One thread per (element, point): a team per element would leave most GPU lanes idle
       parallel_for("wkset soln ip HGRAD",
-                   TeamPolicy<AssemblyExec>(sbasis.extent(0), teamSize, VECTORSIZE),
-                   MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-        int elem = team.league_rank();
-        for (size_type pt=team.team_rank(); pt<sbasis.extent(2); pt+=team.team_size() ) {
-          fielddata(elem,pt) = solvals(elem,0)*sbasis(elem,0,pt);
-        }
+                   MDRangePolicy<AssemblyExec,Kokkos::Rank<2> >({0,0},{(int)sbasis.extent(0),(int)sbasis.extent(2)}),
+                   MRHYDE_LAMBDA (const int elem, const int pt ) {
+        EvalT val = solvals(elem,0)*sbasis(elem,0,pt);
         for (size_type dof=1; dof<sbasis.extent(1); dof++ ) {
-          for (size_type pt=team.team_rank(); pt<sbasis.extent(2); pt+=team.team_size() ) {
-            fielddata(elem,pt) += solvals(elem,dof)*sbasis(elem,dof,pt);
-          }
+          val += solvals(elem,dof)*sbasis(elem,dof,pt);
         }
+        fielddata(elem,pt) = val;
       });
       
     }
@@ -1801,7 +1853,6 @@ void Workset<EvalT>::evaluateSideSolutionField(const int & fieldnum) {
         cbasis = basis_side[basis_id];
       }
       
-      size_t teamSize = std::min(maxTeamSize,cbasis.extent(2));
       size_type basis_dim = cbasis.extent(3);
       
       if (component >= basis_dim) {
@@ -1811,17 +1862,13 @@ void Workset<EvalT>::evaluateSideSolutionField(const int & fieldnum) {
       }
       
       parallel_for("wkset soln ip HGRAD",
-                   TeamPolicy<AssemblyExec>(cbasis.extent(0), teamSize, VECTORSIZE),
-                   MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-        int elem = team.league_rank();
-        for (size_type pt=team.team_rank(); pt<cbasis.extent(2); pt+=team.team_size() ) {
-          fielddata(elem,pt) = solvals(elem,0)*cbasis(elem,0,pt,component);
-        }
+                   MDRangePolicy<AssemblyExec,Kokkos::Rank<2> >({0,0},{(int)cbasis.extent(0),(int)cbasis.extent(2)}),
+                   MRHYDE_LAMBDA (const int elem, const int pt ) {
+        EvalT val = solvals(elem,0)*cbasis(elem,0,pt,component);
         for (size_type dof=1; dof<cbasis.extent(1); dof++ ) {
-          for (size_type pt=team.team_rank(); pt<cbasis.extent(2); pt+=team.team_size() ) {
-            fielddata(elem,pt) += solvals(elem,dof)*cbasis(elem,dof,pt,component);
-          }
+          val += solvals(elem,dof)*cbasis(elem,dof,pt,component);
         }
+        fielddata(elem,pt) = val;
       });
     }
     
@@ -2692,6 +2739,11 @@ void Workset<EvalT>::copyData(V1 view1, V2 view2) {
 template<class EvalT>
 void Workset<EvalT>::setScalarField(View_Sc2 newdata, const string & expression) {
   
+  // Volume coordinates set anywhere but updateWorkset stop the function managers' group copies until its next call
+  if (!isOnSide && !isOnPoint && (expression == "x" || expression == "y" || expression == "z")) {
+    geo_group = -1;
+  }
+  
   bool found = false;
   size_t ind = 0;
   if (isOnSide) {
@@ -3286,6 +3338,7 @@ void Workset<EvalT>::updatePhysicsSet(const size_t & current_set_) {
       butcher_A = set_butcher_A[current_set];
       butcher_b = set_butcher_b[current_set];
       butcher_c = set_butcher_c[current_set];
+      butcher_c_host = set_butcher_c_host[current_set];
       BDF_wts = set_BDF_wts[current_set];
     }
   }
@@ -3309,14 +3362,16 @@ void Workset<EvalT>::allocateRotations() {
 template<class EvalT>
 View_Sc1 Workset<EvalT>::getElementSize() {
   View_Sc1 hsize("tmp hsize",wts.extent(0));
+  auto wts_ = wts;
+  int dimension_ = dimension;
   parallel_for("elem size",
                RangePolicy<AssemblyExec>(0,wts.extent(0)),
                MRHYDE_LAMBDA (const size_type elem ) {
     ScalarT vol = 0.0;
-    for (size_type i=0; i<wts.extent(1); i++) {
-      vol += wts(elem,i);
+    for (size_type i=0; i<wts_.extent(1); i++) {
+      vol += wts_(elem,i);
     }
-    ScalarT dimscl = 1.0/(ScalarT)dimension;
+    ScalarT dimscl = 1.0/(ScalarT)dimension_;
     hsize(elem) = std::pow(vol,dimscl);
   });
   return hsize;
@@ -3330,14 +3385,16 @@ template<class EvalT>
 View_Sc1 Workset<EvalT>::getSideElementSize() {
   
   View_Sc1 hsize("tmp hsize",wts_side.extent(0));
+  auto wts_side_ = wts_side;
+  int dimension_ = dimension;
   parallel_for("elem size",
                RangePolicy<AssemblyExec>(0,wts_side.extent(0)),
                MRHYDE_LAMBDA (const size_type elem ) {
     ScalarT vol = 0.0;
-    for (size_type i=0; i<wts_side.extent(1); i++) {
-      vol += wts_side(elem,i);
+    for (size_type i=0; i<wts_side_.extent(1); i++) {
+      vol += wts_side_(elem,i);
     }
-    ScalarT dimscl = 1.0/((ScalarT)dimension-1.0);
+    ScalarT dimscl = 1.0/((ScalarT)dimension_-1.0);
     hsize(elem) = std::pow(vol,dimscl);
   });
   return hsize;

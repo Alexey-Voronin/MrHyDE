@@ -143,6 +143,9 @@ public:
    */
   vector<matrix_RCP> getNewPreviousMatrix(const size_t & set, const size_t & numsteps);
   
+  // An owned matrix on owned_graph[set], or with a graph of its own when no graphs are built
+  matrix_RCP newOwnedMatrix(const size_t & set);
+  
   // ========================================================================================
   // ========================================================================================
   
@@ -639,6 +642,7 @@ public:
   vector<Teuchos::RCP<const LA_Map> > owned_map;              //!< Owned (non-overlapped) maps for each equation set.
   vector<Teuchos::RCP<const LA_Map> > overlapped_map;          //!< Overlapped (ghosted) maps for each equation set.
   vector<Teuchos::RCP<LA_CrsGraph> > overlapped_graph;         //!< Overlapped sparsity graphs (owned graphs unused).
+  vector<Teuchos::RCP<const LA_CrsGraph> > owned_graph;        //!< Owned rows of overlapped_graph, the static graph of the owned matrices.
   vector<Teuchos::RCP<LA_Export> > exporter;                   //!< Exporters for owned → overlapped transfer.
   vector<Teuchos::RCP<LA_Import> > importer;                   //!< Importers for overlapped → owned transfer.
   

@@ -207,23 +207,27 @@ namespace MrHyDE {
     // ===============================
     // heaviside: this is used to compute the heaviside function of a scalar
     // ===============================
-    KOKKOS_FUNCTION EvalT heaviside(const EvalT & x);
+    KOKKOS_FUNCTION static EvalT heaviside(const EvalT & x);
 
     // ===============================
     // compute base equations: these are the orginal base equations from Rothermal (1972)
     // ===============================
-    KOKKOS_FUNCTION baseEquationsResult computeBaseEquations(
+    KOKKOS_FUNCTION static baseEquationsResult computeBaseEquations(
       const int elem,
       /* const size_type pt, */
-      const View_Int1 & wksetIds
+      const View_Int1 & wksetIds,
+      const DistributedFields & distFields,
+      const ConstantFields & constFields
     );
 
     // ===============================
     // compute Rothermals: this returns ROS without wind/slope
     // ===============================
-    KOKKOS_FUNCTION EvalT computeRothermals(
+    KOKKOS_FUNCTION static EvalT computeRothermals(
       const int elem,
-      const View_Int1 & wksetIds
+      const View_Int1 & wksetIds,
+      const DistributedFields & distFields,
+      const ConstantFields & constFields
     );
 
   };

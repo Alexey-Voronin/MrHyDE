@@ -174,7 +174,7 @@ void LinearAlgebraInterface<Node>::setupLinearAlgebra() {
     Teuchos::reduceAll<LO,GO>(*comm,Teuchos::REDUCE_SUM,1,&localNumUnknowns,&globalNumUnknowns);
     
     //owned_map.push_back(Teuchos::rcp(new LA_Map(globalNumUnknowns, disc->dof_owned[set], 0, comm)));
-    owned_map.push_back(Teuchos::rcp(new LA_Map(globalNumUnknowns, total_local_dof, 0, comm)));
+    owned_map.push_back(Teuchos::rcp(new LA_Map(globalNumUnknowns, total_local_dof.data(), (LO)total_local_dof.extent(0), 0, comm)));
     
     bool allocate_matrices = true;
     if (settings->sublist("Solver").get<bool>("fully explicit",false) && settings->sublist("Solver").get<bool>("matrix free",false) ) {
@@ -200,15 +200,15 @@ void LinearAlgebraInterface<Node>::setupLinearAlgebra() {
       // Let Tpetra compute the global size because shared DOFs appear on multiple ranks.
       overlapped_map.push_back(Teuchos::rcp(new LA_Map(
         Teuchos::OrdinalTraits<Tpetra::global_size_t>::invalid(),
-        total_os_dof, 0, comm)));
+        total_os_dof.data(), (LO)total_os_dof.extent(0), 0, comm)));
       if (!allocate_matrices) {
-        disc->dof_owned_and_shared[set] = Kokkos::View<GO*>("empty dof",1);
+        disc->dof_owned_and_shared[set] = Kokkos::View<GO*,HostDevice>("empty dof",1);
       }
       exporter.push_back(Teuchos::rcp(new LA_Export(overlapped_map[set], owned_map[set])));
       importer.push_back(Teuchos::rcp(new LA_Import(owned_map[set], overlapped_map[set])));
     }
     if (!allocate_matrices) {
-      disc->dof_owned[set] = Kokkos::View<GO*>("empty dof",1);
+      disc->dof_owned[set] = Kokkos::View<GO*,HostDevice>("empty dof",1);
     }
     if (allocate_matrices) {
       vector<size_t> max_entriesPerRow(overlapped_map[set]->getLocalNumElements(), 0);
@@ -278,6 +278,18 @@ void LinearAlgebraInterface<Node>::setupLinearAlgebra() {
       }
       
       overlapped_graph[set]->fillComplete();
+      
+      // Owned matrices share this graph, so an export into one copies values instead of inserting entries on the host
+      if (comm->getSize() == 1) {
+        // On one rank the owned and overlapped maps hold the same rows in the same order, so the two graphs would be equal
+        owned_graph.push_back(overlapped_graph[set]);
+      }
+      else {
+        Teuchos::RCP<LA_CrsGraph> og = Teuchos::rcp(new LA_CrsGraph(owned_map[set], curr_max_entries));
+        og->doExport(*(overlapped_graph[set]), *(exporter[set]), Tpetra::INSERT);
+        og->fillComplete();
+        owned_graph.push_back(og);
+      }
       
       //matrix.push_back(Teuchos::rcp(new LA_CrsMatrix(owned_map[set], curr_max_entries)));
       

@@ -142,6 +142,7 @@ void shallowwaterHybridized<EvalT>::volumeResidual() {
     auto dSi_dt = wkset->getSolutionField(varlist[iEqn]+"_t");
     auto source_i = sourceterms[iEqn];
     auto off = subview(wkset->offsets,iEqn,ALL());
+    auto fluxes_vol_ = fluxes_vol;
 
     if (spaceDim == 1) {
 
@@ -154,7 +155,7 @@ void shallowwaterHybridized<EvalT>::volumeResidual() {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += dSi_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,iEqn,0)*basis_grad(elem,dof,pt,0) 
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,iEqn,0)*basis_grad(elem,dof,pt,0) 
                 + source_i(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -172,8 +173,8 @@ void shallowwaterHybridized<EvalT>::volumeResidual() {
         for (size_type pt=0; pt<basis.extent(2); pt++ ) {
           for( size_type dof=0; dof<basis.extent(1); dof++ ) {
             res(elem,off(dof)) += dSi_dt(elem,pt)*basis(elem,dof,pt,0)*wts(elem,pt);
-            res(elem,off(dof)) += -( fluxes_vol(elem,pt,iEqn,0)*basis_grad(elem,dof,pt,0) 
-                + fluxes_vol(elem,pt,iEqn,1)*basis_grad(elem,dof,pt,1)
+            res(elem,off(dof)) += -( fluxes_vol_(elem,pt,iEqn,0)*basis_grad(elem,dof,pt,0) 
+                + fluxes_vol_(elem,pt,iEqn,1)*basis_grad(elem,dof,pt,1)
                 + source_i(elem,pt)*basis(elem,dof,pt,0) )*wts(elem,pt);
           }
         }
@@ -420,6 +421,10 @@ void shallowwaterHybridized<EvalT>::computeFluxVector(const bool & on_side) {
   // these are always needed
   auto H = on_side ? wkset->getSolutionField("aux H") : wkset->getSolutionField("H");
   auto Hux = on_side ? wkset->getSolutionField("aux Hux") : wkset->getSolutionField("Hux");
+  int H_num_ = H_num;
+  int Hux_num_ = Hux_num;
+  auto modelparams_ = modelparams;
+  int gravity_mp_num_ = gravity_mp_num;
   
   // TODO this is the same for face or side, can I collapse?
 
@@ -432,19 +437,20 @@ void shallowwaterHybridized<EvalT>::computeFluxVector(const bool & on_side) {
 
         // H equation -- F_x = Hux
 
-        fluxes(elem,pt,H_num,0) = Hux(elem,pt);
+        fluxes(elem,pt,H_num_,0) = Hux(elem,pt);
 
         // Hux equation -- F_x = Hux*Hux/H + 1/2 g H*H
 
-        fluxes(elem,pt,Hux_num,0) = 
+        fluxes(elem,pt,Hux_num_,0) = 
           Hux(elem,pt)*Hux(elem,pt)/H(elem,pt) + 
-            .5*H(elem,pt)*H(elem,pt)*modelparams(gravity_mp_num);
+            .5*H(elem,pt)*H(elem,pt)*modelparams_(gravity_mp_num_);
 
       }
     });
   } 
   else if (spaceDim == 2) {
     // get the second scaled velocity component
+    int Huy_num_ = Huy_num;
     auto Huy = on_side ? wkset->getSolutionField("aux Huy") : wkset->getSolutionField("Huy");
 
     parallel_for("shallow water fluxes 2D",
@@ -454,23 +460,23 @@ void shallowwaterHybridized<EvalT>::computeFluxVector(const bool & on_side) {
 
         // H equation -- F_x = Hux F_y = Huy
 
-        fluxes(elem,pt,H_num,0) = Hux(elem,pt);
-        fluxes(elem,pt,H_num,1) = Huy(elem,pt);
+        fluxes(elem,pt,H_num_,0) = Hux(elem,pt);
+        fluxes(elem,pt,H_num_,1) = Huy(elem,pt);
 
         // Hux equation -- F_x = Hux**2/H + 1/2 g H*H F_y = Hux*Huy/H
 
-        fluxes(elem,pt,Hux_num,0) = 
+        fluxes(elem,pt,Hux_num_,0) = 
           Hux(elem,pt)*Hux(elem,pt)/H(elem,pt) + 
-            .5*H(elem,pt)*H(elem,pt)*modelparams(gravity_mp_num);
-        fluxes(elem,pt,Hux_num,1) = Hux(elem,pt)*Huy(elem,pt)/H(elem,pt);
+            .5*H(elem,pt)*H(elem,pt)*modelparams_(gravity_mp_num_);
+        fluxes(elem,pt,Hux_num_,1) = Hux(elem,pt)*Huy(elem,pt)/H(elem,pt);
 
         // Huy equation -- F_x = Hux*Huy/H F_y = Huy**2/H + 1/2 g H*H
 
-        fluxes(elem,pt,Huy_num,0) = 
+        fluxes(elem,pt,Huy_num_,0) = 
           Hux(elem,pt)*Huy(elem,pt)/H(elem,pt); 
-        fluxes(elem,pt,Huy_num,1) = 
+        fluxes(elem,pt,Huy_num_,1) = 
           Huy(elem,pt)*Huy(elem,pt)/H(elem,pt) + 
-            .5*H(elem,pt)*H(elem,pt)*modelparams(gravity_mp_num);
+            .5*H(elem,pt)*H(elem,pt)*modelparams_(gravity_mp_num_);
 
       }
     });

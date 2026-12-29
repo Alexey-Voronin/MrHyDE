@@ -533,6 +533,20 @@ void FunctionManager<EvalT>::decomposeFunctions() {
       }
     }
     
+    // Coordinate-only view nodes of the ScalarT volume forest, which evaluate() keeps per group
+    geo_tree_memo_.clear();
+    for (size_t f=0; f<forests_.size(); ++f) {
+      for (size_t k=0; k<forests_[f].trees_.size(); k++) {
+        for (size_t j=0; j<forests_[f].trees_[k].branches_.size(); j++) {
+          Branch<EvalT> & b = forests_[f].trees_[k].branches_[j];
+          b.is_geo_ = std::is_same<EvalT,ScalarT>::value && forests_[f].location_ == "ip" && b.is_view_ && !b.is_AD_ &&
+                      !b.is_leaf_ && !b.is_func_ && this->isGeometric(f,k,j);
+          // Only kept nodes hold their own buffer here; a leaf or reference later points elsewhere and frees its buffer
+          b.viewdata_Sc_own_ = b.is_geo_ ? b.viewdata_Sc_ : View_Sc2();
+        }
+      }
+    }
+    
     // Now evaluate all of the constant branches (meaning all deps are const, !vector, !AD)
     for (size_t f=0; f<forests_.size(); ++f) {
       for (size_t k=0; k<forests_[f].trees_.size(); k++) {
@@ -616,4 +630,38 @@ void FunctionManager<EvalT>::checkDepDataType(const int & findex, const int & ti
     }
   }
   forests_[findex].trees_[tindex].branches_[bindex].currently_checking_ = false;
+}
+
+//////////////////////////////////////////////////////////////////////////////////////
+// Whether a branch depends only on constants and the volume coordinates
+//////////////////////////////////////////////////////////////////////////////////////
+
+template<class EvalT>
+bool FunctionManager<EvalT>::isGeometric(const size_t & findex, const size_t & tindex, const size_t & bindex) {
+  const Branch<EvalT> & br = forests_[findex].trees_[tindex].branches_[bindex];
+  if (br.is_leaf_) {
+    return br.is_constant_ || (br.is_workset_data_ && !br.is_AD_ &&
+                               (br.expression_ == "x" || br.expression_ == "y" || br.expression_ == "z"));
+  }
+  if (br.is_func_) {
+    const std::pair<size_t,size_t> key(findex, br.func_index_);
+    auto it = geo_tree_memo_.find(key);
+    if (it != geo_tree_memo_.end()) {
+      return it->second;
+    }
+    const bool geo = this->isGeometric(findex, br.func_index_, 0);
+    geo_tree_memo_[key] = geo;
+    return geo;
+  }
+  // The first operation must overwrite the buffer: plus, times, max, lt and the like read what it holds
+  static const std::set<string> overwrite = {"", "sin", "cos", "tan", "exp", "log", "abs", "sqrt", "sinh", "cosh", "tanh", "sech"};
+  if (br.dep_list_.empty() || overwrite.count(br.dep_ops_[0]) == 0) {
+    return false;
+  }
+  for (size_t k=0; k<br.dep_list_.size(); k++) {
+    if (!this->isGeometric(findex, tindex, br.dep_list_[k])) {
+      return false;
+    }
+  }
+  return true;
 }

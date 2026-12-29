@@ -686,8 +686,15 @@ void SolverManager<Node>::checkExplicitForms() {
 
 template<class Node>
 void SolverManager<Node>::checkExplicitSourceGate(const ScalarT & t, vector_RCP & zero_E_gate, vector_RCP & zero_B_over) {
+  // Kept across calls: on a GPU each allocation fences the device
+  if (explicitGateRes.size() < 2) {
+    explicitGateRes.resize(2);
+  }
   for (size_t set=0; set<2; ++set) {
-    vector_RCP r0 = linalg->getNewVector(set);
+    if (explicitGateRes[set].is_null()) {
+      explicitGateRes[set] = linalg->getNewVector(set);
+    }
+    vector_RCP r0 = explicitGateRes[set];
     this->explicitLinearResidual(set, zero_E_gate, zero_B_over, r0);
     // Rows of fixed DOFs are left out: the mass solve drops them
     this->zeroExplicitFixedDOFs(set, r0);

@@ -20,6 +20,7 @@
 #include "interpreter.hpp"
 #include "workset.hpp"
 #include "vista.hpp"
+#include "scopeGuards.hpp"
 
 namespace MrHyDE {
 
@@ -203,6 +204,17 @@ private:
   Teuchos::RCP<Interpreter<EvalT> > interpreter_; ///< Interpreter for expression parsing and evaluation.
 
   bool readsAny(const size_t & findex, const size_t & tindex, const std::vector<std::string> & names);
+
+  // True when every leaf below the branch is a constant or a volume coordinate and the branch can be kept per group
+  bool isGeometric(const size_t & findex, const size_t & tindex, const size_t & bindex);
+  void evaluateBranch(const size_t & findex, const size_t & tindex, const size_t & bindex);
+  bool geo_active_ = false;                                  // inside the evaluation of a kept coordinate-only node
+  std::map<std::pair<size_t,size_t>, bool> geo_tree_memo_;   // isGeometric of referenced trees, by (forest, tree)
+  // Kept group copies: small ones share chunks, so a run with many small worksets does not allocate once per group and node
+  View_Sc2 geoCopy(const size_t & dim0, const size_t & dim1);
+  std::vector<View_Sc1> geo_chunks_;
+  size_t geo_chunk_used_ = 0;                                // entries used in the last chunk
+  size_t geo_bytes_ = 0;                                     // bytes of all kept copies
 
   void inputs(const size_t & findex, const size_t & tindex, const size_t & bindex,
               const std::vector<std::vector<std::string> > & sets, FunctionInputs & out,

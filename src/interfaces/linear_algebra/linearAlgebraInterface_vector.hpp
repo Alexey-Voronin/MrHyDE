@@ -106,6 +106,11 @@ void LinearAlgebraInterface<Node>::exportParamVectorFromOverlappedReplace(vector
 template<class Node>
 void LinearAlgebraInterface<Node>::importVectorToOverlapped(const size_t & set, vector_RCP & vec_over, const vector_RCP & vec) {
   Teuchos::TimeMonitor mattimer(*importtimer);
+  // On one rank the overlapped vector holds exactly the owned rows, as exportVectorFromOverlapped assumes
+  if (comm->getSize() == 1) {
+    vec_over->assign(*vec);
+    return;
+  }
   vec_over->putScalar(0.0);
   vec_over->doImport(*vec, *(/** @brief Importers for overlapped→owned communication. */
                              importer[set]), Tpetra::ADD);

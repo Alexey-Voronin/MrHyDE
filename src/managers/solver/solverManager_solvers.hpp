@@ -64,8 +64,14 @@ int SolverManager<Node>::takeForwardStep(const size_t & set,
     sol_stage.push_back(sol[set]);
   }
   else {
+    if (stage_vectors.size() <= set) {
+      stage_vectors.resize(set+1);
+    }
+    while (stage_vectors[set].size() < (size_t)maxnumstages[set]) {
+      stage_vectors[set].push_back(linalg->getNewOverlappedVector(set));
+    }
     for (int stage=0; stage<maxnumstages[set]; ++stage) {
-      sol_stage.push_back(linalg->getNewOverlappedVector(set));
+      sol_stage.push_back(stage_vectors[set][stage]);
       sol_stage[stage]->assign(*(sol[set]));
     }
   }
@@ -411,6 +417,25 @@ int SolverManager<Node>::nonlinearSolver(const size_t & set, const size_t & stag
     current_res_over = res_over[set];
     current_du = du[set];
     current_du_over = du_over[set];
+  }
+  else if (!is_adjoint) {
+    // Kept across calls: on a GPU each allocation fences the device (the adjoint adds into its residual, so it keeps new vectors)
+    if (nl_res.size() <= set) {
+      nl_res.resize(set+1);
+      nl_res_over.resize(set+1);
+      nl_du.resize(set+1);
+      nl_du_over.resize(set+1);
+    }
+    if (nl_res[set].is_null()) {
+      nl_res[set] = linalg->getNewVector(set);
+      nl_res_over[set] = linalg->getNewOverlappedVector(set);
+      nl_du[set] = linalg->getNewVector(set);
+      nl_du_over[set] = linalg->getNewOverlappedVector(set);
+    }
+    current_res = nl_res[set];
+    current_res_over = nl_res_over[set];
+    current_du = nl_du[set];
+    current_du_over = nl_du_over[set];
   }
   else {
     current_res = linalg->getNewVector(set);
@@ -824,6 +849,7 @@ int SolverManager<Node>::explicitSolver(const size_t & set, const size_t & stage
   vector_RCP current_du;
   if (store_vectors) {
     current_du = du[set];
+    current_du->putScalar(0.0);
   }
   else {
     current_du = linalg->getNewVector(set);
@@ -909,6 +935,12 @@ void SolverManager<Node>::PCG(const size_t & set, matrix_RCP & J, vector_RCP & b
   
   vector_RCP p, q, r, z;
   if (store_vectors) {
+    if (p_pcg[set].is_null()) {
+      q_pcg[set] = linalg->getNewVector(set);
+      z_pcg[set] = linalg->getNewVector(set);
+      p_pcg[set] = linalg->getNewVector(set);
+      r_pcg[set] = linalg->getNewVector(set);
+    }
     p = p_pcg[set];
     q = q_pcg[set];
     r = r_pcg[set];
@@ -1005,12 +1037,22 @@ void SolverManager<Node>::matrixFreePCG(const size_t & set, vector_RCP & b, vect
   
   vector_RCP p, q, r, z, p_over, q_over;
   if (store_vectors) {
+    if (p_pcg[set].is_null()) {
+      q_pcg[set] = linalg->getNewVector(set);
+      z_pcg[set] = linalg->getNewVector(set);
+      p_pcg[set] = linalg->getNewVector(set);
+      r_pcg[set] = linalg->getNewVector(set);
+      if (linalg->getHaveOverlapped()) {
+        q_pcg_over[set] = linalg->getNewOverlappedVector(set);
+        p_pcg_over[set] = linalg->getNewOverlappedVector(set);
+      }
+    }
     p = p_pcg[set];
     q = q_pcg[set];
     r = r_pcg[set];
     z = z_pcg[set];
-    p_over = p_pcg_over[set];
-    q_over = q_pcg_over[set];
+    p_over = linalg->getHaveOverlapped() ? p_pcg_over[set] : p;
+    q_over = linalg->getHaveOverlapped() ? q_pcg_over[set] : q;
   }
   else {
     p = linalg->getNewVector(set);
@@ -1059,26 +1101,27 @@ void SolverManager<Node>::matrixFreePCG(const size_t & set, vector_RCP & b, vect
   
   // Fixed DOFs: zero r and M*p there, so the iteration only sees M_II and x keeps its fixed values
   auto fixed = explicitFixedDOF[set];
-  auto r_view = r->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
-  auto q_view = q->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
-  parallel_for("PCG mask res",
-               RangePolicy<LA_exec>(0,r_view.extent(0)),
-               MRHYDE_LAMBDA (const int k ) {
-    if (fixed(k)) {
-      r_view(k,0) = 0.0;
-    }
-  });
+  {
+    auto r_view = r->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
+    parallel_for("PCG mask res",
+                 RangePolicy<LA_exec>(0,r_view.extent(0)),
+                 MRHYDE_LAMBDA (const int k ) {
+      if (fixed(k)) {
+        r_view(k,0) = 0.0;
+      }
+    });
+  }
   
   r->norm2(rnorm);
   ScalarT r0 = rnorm[0];
-  
-  auto M_view = M->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
-  auto z_view = z->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
   
   while (iter<maxiter && rnorm[0]/r0>tol) {
     
     {
       Teuchos::TimeMonitor localtimer(*PCGApplyPrectimer);
+      auto r_view = r->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
+      auto M_view = M->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
+      auto z_view = z->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
       parallel_for("PCG apply prec",
                    RangePolicy<LA_exec>(0,z_view.extent(0)),
                    MRHYDE_LAMBDA (const int k ) {
@@ -1107,6 +1150,7 @@ void SolverManager<Node>::matrixFreePCG(const size_t & set, vector_RCP & b, vect
       if (linalg->getHaveOverlapped()) {
         linalg->exportVectorFromOverlapped(set, q, q_over);
       }
+      auto q_view = q->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
       parallel_for("PCG mask Mp",
                    RangePolicy<LA_exec>(0,q_view.extent(0)),
                    MRHYDE_LAMBDA (const int k ) {

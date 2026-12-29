@@ -114,6 +114,7 @@ void shallowwater<EvalT>::volumeResidual() {
   auto Hoff  = subview(wkset->offsets, H_num,  ALL());
   auto Huoff = subview(wkset->offsets, Hu_num, ALL());
   auto Hvoff = subview(wkset->offsets, Hv_num, ALL());
+  ScalarT gravity_ = gravity;
   
   parallel_for("SW volume resid",
                RangePolicy<AssemblyExec>(0,wkset->numElem),
@@ -133,16 +134,16 @@ void shallowwater<EvalT>::volumeResidual() {
       EvalT uHv = Hu(elem,pt)*Hv(elem,pt)/H;
       EvalT vHv = Hv(elem,pt)*Hv(elem,pt)/H;
       
-      f = (Hu_dot(elem,pt) - gravity*xi(elem,pt)*bath_x(elem,pt) - source_Hu(elem,pt))*wts(elem,pt);
-      Fx = -(uHu + 0.5*gravity*(H*H-bath(elem,pt)*bath(elem,pt)))*wts(elem,pt);
+      f = (Hu_dot(elem,pt) - gravity_*xi(elem,pt)*bath_x(elem,pt) - source_Hu(elem,pt))*wts(elem,pt);
+      Fx = -(uHu + 0.5*gravity_*(H*H-bath(elem,pt)*bath(elem,pt)))*wts(elem,pt);
       Fy = -uHv*wts(elem,pt);
       for (size_type dof=0; dof<Hubasis.extent(1); dof++ ) {
         res(elem,Huoff(dof)) += f*Hubasis(elem,dof,pt,0) + Fx*Hubasis_grad(elem,dof,pt,0) + Fy*Hubasis_grad(elem,dof,pt,1);
       }
       
-      f = (Hv_dot(elem,pt) - gravity*xi(elem,pt)*bath_y(elem,pt) - source_Hv(elem,pt))*wts(elem,pt);
+      f = (Hv_dot(elem,pt) - gravity_*xi(elem,pt)*bath_y(elem,pt) - source_Hv(elem,pt))*wts(elem,pt);
       Fx = -uHv*wts(elem,pt);
-      Fy = -(vHv + 0.5*gravity*(H*H-bath(elem,pt)*bath(elem,pt)))*wts(elem,pt);
+      Fy = -(vHv + 0.5*gravity_*(H*H-bath(elem,pt)*bath(elem,pt)))*wts(elem,pt);
       
       for (size_type dof=0; dof<Hvbasis.extent(1); dof++ ) {
         res(elem,Hvoff(dof)) += f*Hvbasis(elem,dof,pt,0) + Fx*Hvbasis_grad(elem,dof,pt,0) + Fy*Hvbasis_grad(elem,dof,pt,1);

@@ -12,6 +12,9 @@
 #include "trilinos.hpp"
 #include "preferences.hpp"
 #include "vista.hpp"
+#include <map>
+#include <set>
+#include <utility>
 
 namespace MrHyDE {
   
@@ -114,6 +117,12 @@ namespace MrHyDE {
     
     // This flag is for checking for cyclic graphs
     bool currently_checking_ = false;
+    
+    // Coordinate-only nodes of the ScalarT 'ip' forest keep their values per (block, group) of elements
+    bool is_geo_ = false;
+    View_Sc2 viewdata_Sc_own_;                              // the node's own buffer; viewdata_Sc_ may point at a group copy
+    std::map<std::pair<int,int>, View_Sc2> geo_cache_;     // (block, group) -> values at that group's points
+    std::set<std::pair<int,int> > geo_seen_;               // groups evaluated once; the second evaluation keeps a copy
   };
   
   // =================================================================
@@ -186,14 +195,17 @@ namespace MrHyDE {
       if (branches_[0].is_AD_) {
         if (branches_[0].is_view_) {
           if (branches_[0].is_parameter_) {
+            // Filled on the device: a host copy of the strided parameter row fails on CUDA
             int pind = branches_[0].param_index_;
             auto pdata = branches_[0].param_data_;
-            EvalT pval = pdata(pind); // Yes, I know this won't work on a GPU
-            #ifndef MrHyDE_NO_AD
-              vista_.update(pval);
-            #else
-              vista_.update(pval);
-            #endif
+            auto vdata = vista_.getData();
+            Kokkos::parallel_for("funcman parameter root",
+                                 Kokkos::RangePolicy<AssemblyExec>(0,vdata.extent(0)),
+                                 MRHYDE_LAMBDA (const int elem ) {
+              for (size_t pt=0; pt<vdata.extent(1); pt++ ) {
+                vdata(elem,pt) = pdata(pind);
+              }
+            });
           }
           else {
             vista_.update(branches_[0].viewdata_);

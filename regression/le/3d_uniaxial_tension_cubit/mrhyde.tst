@@ -64,6 +64,7 @@ refuxerr = float(w[9])
 
 if abs(uxerr-refuxerr) > aeps :
   print('  Failure: L2 error for dx too large.')
+  status += 1
 
 for line in open(flog):
   if "L2 norm of the error for dy" in  line: uyline = line
@@ -77,6 +78,7 @@ refuyerr = float(w[9])
 
 if abs(uyerr-refuyerr) > aeps :
   print('  Failure: L2 error for dy too large.')
+  status += 1
 
 for line in open(flog):
   if "L2 norm of the error for dz" in  line: prline = line
@@ -90,6 +92,7 @@ refprerr = float(w[9])
 
 if abs(prerr-refprerr) > aeps :
   print('  Failure: L2 error for dz too large.')
+  status += 1
 
 # ------------------------------
 # ------------------------------

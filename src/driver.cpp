@@ -37,7 +37,7 @@ int main(int argc,char * argv[]) {
   bool profile = false;
   bool print_timers = false;
   
-  Kokkos::initialize();
+  Kokkos::initialize(argc, argv);
   
   {
 

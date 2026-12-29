@@ -774,9 +774,7 @@ void AssemblyManager<Node>::assembleRes(const size_t & set, const size_t & stage
   
   if (isTransient) {
     // TMW: tmp fix
-    auto butcher_c = Kokkos::create_mirror_view(wkset[block]->butcher_c);
-    Kokkos::deep_copy(butcher_c, wkset[block]->butcher_c);
-    ScalarT timeval = current_time + butcher_c(wkset[block]->current_stage)*deltat;
+    ScalarT timeval = current_time + wkset[block]->butcher_c_host(wkset[block]->current_stage)*deltat;
     
     wkset[block]->setTime(timeval);
     wkset[block]->setDeltat(deltat);
@@ -864,8 +862,6 @@ void AssemblyManager<Node>::assembleRes(const size_t & set, const size_t & stage
         /////////////////////////////////////////////////////////////////////////////
         // Compute the local residual and Jacobian on this boundary group
         /////////////////////////////////////////////////////////////////////////////
-        wkset[block]->resetResidual();
-
         this->performBoundaryGather(set, block, grp, false, stage, use_only_sol,
                                     sol_kv, sol_stage_kv, sol_prev_kv,
                                     phi_kv, phi_stage_kv, phi_prev_kv,

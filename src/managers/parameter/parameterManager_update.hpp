@@ -109,43 +109,66 @@ void ParameterManager<Node>::updateDynamicParams(const int & timestep) {
     index = dynamic_timeindex;
   }
   
+  // Copies on the assembly space instead of fencing the device: only kernels on that space read these views
   auto pslice = subview(paramvals_KV_ALL, index, ALL(), ALL());
-  deep_copy(paramvals_KV, pslice);
+  deep_copy(AssemblyExec(), paramvals_KV, pslice);
   
 #ifndef MrHyDE_NO_AD
   auto pslice_AD = subview(paramvals_KVAD_ALL, index, ALL(), ALL());
-  deep_copy(paramvals_KVAD, pslice_AD);
+  deep_copy(AssemblyExec(), paramvals_KVAD, pslice_AD);
   auto pslice_AD2 = subview(paramvals_KVAD2_ALL, index, ALL(), ALL());
-  deep_copy(paramvals_KVAD2, pslice_AD2);
+  deep_copy(AssemblyExec(), paramvals_KVAD2, pslice_AD2);
   auto pslice_AD4 = subview(paramvals_KVAD4_ALL, index, ALL(), ALL());
-  deep_copy(paramvals_KVAD4, pslice_AD4);
+  deep_copy(AssemblyExec(), paramvals_KVAD4, pslice_AD4);
   auto pslice_AD8 = subview(paramvals_KVAD8_ALL, index, ALL(), ALL());
-  deep_copy(paramvals_KVAD8, pslice_AD8);
+  deep_copy(AssemblyExec(), paramvals_KVAD8, pslice_AD8);
   auto pslice_AD16 = subview(paramvals_KVAD16_ALL, index, ALL(), ALL());
-  deep_copy(paramvals_KVAD16, pslice_AD16);
+  deep_copy(AssemblyExec(), paramvals_KVAD16, pslice_AD16);
   auto pslice_AD18 = subview(paramvals_KVAD18_ALL, index, ALL(), ALL());
-  deep_copy(paramvals_KVAD18, pslice_AD18);
+  deep_copy(AssemblyExec(), paramvals_KVAD18, pslice_AD18);
   auto pslice_AD24 = subview(paramvals_KVAD24_ALL, index, ALL(), ALL());
-  deep_copy(paramvals_KVAD24, pslice_AD24);
+  deep_copy(AssemblyExec(), paramvals_KVAD24, pslice_AD24);
   auto pslice_AD32 = subview(paramvals_KVAD32_ALL, index, ALL(), ALL());
-  deep_copy(paramvals_KVAD32, pslice_AD32);
+  deep_copy(AssemblyExec(), paramvals_KVAD32, pslice_AD32);
+#endif
+  
+  auto paramdot_KV_ = paramdot_KV;
+  auto paramvals_KV_ALL_ = paramvals_KV_ALL;
+  ScalarT dynamic_dt_ = dynamic_dt;
+#ifndef MrHyDE_NO_AD
+  auto paramdot_KVAD_ = paramdot_KVAD;
+  auto paramdot_KVAD2_ = paramdot_KVAD2;
+  auto paramdot_KVAD4_ = paramdot_KVAD4;
+  auto paramdot_KVAD8_ = paramdot_KVAD8;
+  auto paramdot_KVAD16_ = paramdot_KVAD16;
+  auto paramdot_KVAD18_ = paramdot_KVAD18;
+  auto paramdot_KVAD24_ = paramdot_KVAD24;
+  auto paramdot_KVAD32_ = paramdot_KVAD32;
+  auto paramvals_KVAD_ALL_ = paramvals_KVAD_ALL;
+  auto paramvals_KVAD2_ALL_ = paramvals_KVAD2_ALL;
+  auto paramvals_KVAD4_ALL_ = paramvals_KVAD4_ALL;
+  auto paramvals_KVAD8_ALL_ = paramvals_KVAD8_ALL;
+  auto paramvals_KVAD16_ALL_ = paramvals_KVAD16_ALL;
+  auto paramvals_KVAD18_ALL_ = paramvals_KVAD18_ALL;
+  auto paramvals_KVAD24_ALL_ = paramvals_KVAD24_ALL;
+  auto paramvals_KVAD32_ALL_ = paramvals_KVAD32_ALL;
 #endif
   
   if (index == 0) {
     parallel_for("paramman copy zero",
                  RangePolicy<AssemblyExec>(0,paramdot_KV.extent(0)),
                  MRHYDE_LAMBDA (const int c ) {
-      for (size_type j=0; j<paramdot_KV.extent(1); j++) {
-        paramdot_KV(c,j) = 0.0;
+      for (size_type j=0; j<paramdot_KV_.extent(1); j++) {
+        paramdot_KV_(c,j) = 0.0;
 #ifndef MrHyDE_NO_AD
-        paramdot_KVAD(c,j) = 0.0;
-        paramdot_KVAD2(c,j) = 0.0;
-        paramdot_KVAD4(c,j) = 0.0;
-        paramdot_KVAD8(c,j) = 0.0;
-        paramdot_KVAD16(c,j) = 0.0;
-        paramdot_KVAD18(c,j) = 0.0;
-        paramdot_KVAD24(c,j) = 0.0;
-        paramdot_KVAD32(c,j) = 0.0;
+        paramdot_KVAD_(c,j) = 0.0;
+        paramdot_KVAD2_(c,j) = 0.0;
+        paramdot_KVAD4_(c,j) = 0.0;
+        paramdot_KVAD8_(c,j) = 0.0;
+        paramdot_KVAD16_(c,j) = 0.0;
+        paramdot_KVAD18_(c,j) = 0.0;
+        paramdot_KVAD24_(c,j) = 0.0;
+        paramdot_KVAD32_(c,j) = 0.0;
 #endif
       }
     });
@@ -154,17 +177,17 @@ void ParameterManager<Node>::updateDynamicParams(const int & timestep) {
     parallel_for("paramman copy zero",
                  RangePolicy<AssemblyExec>(0,paramdot_KV.extent(0)),
                  MRHYDE_LAMBDA (const int c ) {
-      for (size_type j=0; j<paramdot_KV.extent(1); j++) {
-        paramdot_KV(c,j) = (paramvals_KV_ALL(index,c,j) - paramvals_KV_ALL(index-1,c,j))/dynamic_dt;
+      for (size_type j=0; j<paramdot_KV_.extent(1); j++) {
+        paramdot_KV_(c,j) = (paramvals_KV_ALL_(index,c,j) - paramvals_KV_ALL_(index-1,c,j))/dynamic_dt_;
 #ifndef MrHyDE_NO_AD
-        paramdot_KVAD(c,j) = (paramvals_KVAD_ALL(index,c,j) - paramvals_KVAD_ALL(index-1,c,j).val())/dynamic_dt;
-        paramdot_KVAD2(c,j) = (paramvals_KVAD2_ALL(index,c,j) - paramvals_KVAD2_ALL(index-1,c,j).val())/dynamic_dt;
-        paramdot_KVAD4(c,j) = (paramvals_KVAD4_ALL(index,c,j) - paramvals_KVAD4_ALL(index-1,c,j).val())/dynamic_dt;
-        paramdot_KVAD8(c,j) = (paramvals_KVAD8_ALL(index,c,j) - paramvals_KVAD8_ALL(index-1,c,j).val())/dynamic_dt;
-        paramdot_KVAD16(c,j) = (paramvals_KVAD16_ALL(index,c,j) - paramvals_KVAD16_ALL(index-1,c,j).val())/dynamic_dt;
-        paramdot_KVAD18(c,j) = (paramvals_KVAD18_ALL(index,c,j) - paramvals_KVAD18_ALL(index-1,c,j).val())/dynamic_dt;
-        paramdot_KVAD24(c,j) = (paramvals_KVAD24_ALL(index,c,j) - paramvals_KVAD24_ALL(index-1,c,j).val())/dynamic_dt;
-        paramdot_KVAD32(c,j) = (paramvals_KVAD32_ALL(index,c,j) - paramvals_KVAD32_ALL(index-1,c,j).val())/dynamic_dt;
+        paramdot_KVAD_(c,j) = (paramvals_KVAD_ALL_(index,c,j) - paramvals_KVAD_ALL_(index-1,c,j).val())/dynamic_dt_;
+        paramdot_KVAD2_(c,j) = (paramvals_KVAD2_ALL_(index,c,j) - paramvals_KVAD2_ALL_(index-1,c,j).val())/dynamic_dt_;
+        paramdot_KVAD4_(c,j) = (paramvals_KVAD4_ALL_(index,c,j) - paramvals_KVAD4_ALL_(index-1,c,j).val())/dynamic_dt_;
+        paramdot_KVAD8_(c,j) = (paramvals_KVAD8_ALL_(index,c,j) - paramvals_KVAD8_ALL_(index-1,c,j).val())/dynamic_dt_;
+        paramdot_KVAD16_(c,j) = (paramvals_KVAD16_ALL_(index,c,j) - paramvals_KVAD16_ALL_(index-1,c,j).val())/dynamic_dt_;
+        paramdot_KVAD18_(c,j) = (paramvals_KVAD18_ALL_(index,c,j) - paramvals_KVAD18_ALL_(index-1,c,j).val())/dynamic_dt_;
+        paramdot_KVAD24_(c,j) = (paramvals_KVAD24_ALL_(index,c,j) - paramvals_KVAD24_ALL_(index-1,c,j).val())/dynamic_dt_;
+        paramdot_KVAD32_(c,j) = (paramvals_KVAD32_ALL_(index,c,j) - paramvals_KVAD32_ALL_(index-1,c,j).val())/dynamic_dt_;
 #endif
       }
     });

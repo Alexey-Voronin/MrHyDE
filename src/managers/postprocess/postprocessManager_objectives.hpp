@@ -161,7 +161,13 @@ void PostprocessManager<Node>::computeObjective(vector<vector_RCP> &current_soln
         
         auto obj_dev = assembler->function_managers[block]->evaluate(objectives[r].name, "ip");
         
-        Kokkos::View<ScalarT[1], AssemblyDevice> objsum("sum of objective");
+        // Kept across calls: on a GPU each allocation fences the device
+        if (objective_sum.data() == nullptr) {
+          objective_sum = Kokkos::View<ScalarT[1], AssemblyDevice>("sum of objective");
+          objective_sum_host = Kokkos::create_mirror_view(objective_sum);
+        }
+        auto objsum = objective_sum;
+        Kokkos::deep_copy(AssemblyExec(), objsum, 0.0);
         parallel_for("grp objective", RangePolicy<AssemblyExec>(0, wts.extent(0)), MRHYDE_LAMBDA(const size_type elem) {
           ScalarT tmpval = 0.0;
           for (size_type pt=0; pt<wts.extent(1); pt++) {
@@ -169,7 +175,7 @@ void PostprocessManager<Node>::computeObjective(vector<vector_RCP> &current_soln
           }
           Kokkos::atomic_add(&(objsum(0)),tmpval); });
         
-        auto objsum_host = Kokkos::create_mirror_view(objsum);
+        auto objsum_host = objective_sum_host;
         Kokkos::deep_copy(objsum_host, objsum);
         
         // Update the objective function value
@@ -236,7 +242,13 @@ void PostprocessManager<Node>::computeObjective(vector<vector_RCP> &current_soln
         
         auto obj_dev = assembler->function_managers[block]->evaluate(objectives[r].name + " response", "ip");
         
-        Kokkos::View<ScalarT[1], AssemblyDevice> objsum("sum of objective");
+        // Kept across calls: on a GPU each allocation fences the device
+        if (objective_sum.data() == nullptr) {
+          objective_sum = Kokkos::View<ScalarT[1], AssemblyDevice>("sum of objective");
+          objective_sum_host = Kokkos::create_mirror_view(objective_sum);
+        }
+        auto objsum = objective_sum;
+        Kokkos::deep_copy(AssemblyExec(), objsum, 0.0);
         parallel_for("grp objective", RangePolicy<AssemblyExec>(0, wts.extent(0)), MRHYDE_LAMBDA(const size_type elem) {
           ScalarT tmpval = 0.0;
           for (size_type pt=0; pt<wts.extent(1); pt++) {
@@ -244,7 +256,7 @@ void PostprocessManager<Node>::computeObjective(vector<vector_RCP> &current_soln
           }
           Kokkos::atomic_add(&(objsum(0)),tmpval); });
         
-        auto objsum_host = Kokkos::create_mirror_view(objsum);
+        auto objsum_host = objective_sum_host;
         Kokkos::deep_copy(objsum_host, objsum);
         
         // Update the objective function value
@@ -292,13 +304,19 @@ void PostprocessManager<Node>::computeObjective(vector<vector_RCP> &current_soln
           objectives[r].response_times.push_back(current_time);
         }
         
+        // Host copies for the loop below: the sensor times and data live on the assembly device
+        auto sensor_times = Kokkos::create_mirror_view(objectives[r].sensor_times);
+        Kokkos::deep_copy(sensor_times, objectives[r].sensor_times);
+        auto sensor_data = Kokkos::create_mirror_view(objectives[r].sensor_data);
+        Kokkos::deep_copy(sensor_data, objectives[r].sensor_data);
+        
         for (size_t pt = 0; pt < objectives[r].numSensors; ++pt)
         {
           size_t tindex = 0;
           bool foundtime = false;
           for (size_type t = 0; t < objectives[r].sensor_times.extent(0); ++t)
           {
-            if (std::abs(current_time - objectives[r].sensor_times(t)) < 1.0e-12)
+            if (std::abs(current_time - sensor_times(t)) < 1.0e-12)
             {
               foundtime = true;
               tindex = t;
@@ -313,16 +331,16 @@ void PostprocessManager<Node>::computeObjective(vector<vector_RCP> &current_soln
             size_t elem = objectives[r].sensor_owners(pt, 1);
             assembler->wkset[block]->isOnPoint = true;
             auto x = assembler->wkset[block]->getScalarField("x");
-            x(0, 0) = objectives[r].sensor_points(pt, 0);
+            Kokkos::deep_copy(subview(x, 0, 0), subview(objectives[r].sensor_points, pt, 0));
             if (dimension > 1)
             {
               auto y = assembler->wkset[block]->getScalarField("y");
-              y(0, 0) = objectives[r].sensor_points(pt, 1);
+              Kokkos::deep_copy(subview(y, 0, 0), subview(objectives[r].sensor_points, pt, 1));
             }
             if (dimension > 2)
             {
               auto z = assembler->wkset[block]->getScalarField("z");
-              z(0, 0) = objectives[r].sensor_points(pt, 2);
+              Kokkos::deep_copy(subview(z, 0, 0), subview(objectives[r].sensor_points, pt, 2));
             }
             
             auto numDOF = assembler->groupData[block]->num_dof;
@@ -357,16 +375,21 @@ void PostprocessManager<Node>::computeObjective(vector<vector_RCP> &current_soln
               auto u_sv = subview(u_ip, var, ALL());
               auto u_dof_sv = subview(u_dof, var, ALL());
               
-              parallel_for("grp response sensor uip", RangePolicy<AssemblyExec>(0, cbasis.extent(1)), MRHYDE_LAMBDA(const int dof) {
-                u_sv(0) += u_dof_sv(dof)*cbasis(pt,dof,0,0);
+              // One thread per sum: threads adding into the same entry would race
+              parallel_for("grp response sensor uip", RangePolicy<AssemblyExec>(0, 1), MRHYDE_LAMBDA(const int) {
+                for (size_type dof=0; dof<cbasis.extent(1); dof++) {
+                  u_sv(0) += u_dof_sv(dof)*cbasis(pt,dof,0,0);
+                }
               });
               
               if (btype == "HGRAD") {
                 auto cbasis_grad = objectives[r].sensor_basis_grad[assembler->wkset[block]->usebasis[var]];
                 auto ugrad_sv = subview(ugrad_ip, var, ALL());
-                parallel_for("grp response sensor uip", RangePolicy<AssemblyExec>(0, cbasis.extent(1)), MRHYDE_LAMBDA(const int dof) {
-                  for (size_t dim=0; dim<cbasis_grad.extent(3); dim++) {
-                    ugrad_sv(dim) += u_dof_sv(dof)*cbasis_grad(pt,dof,0,dim);
+                parallel_for("grp response sensor uip", RangePolicy<AssemblyExec>(0, 1), MRHYDE_LAMBDA(const int) {
+                  for (size_type dof=0; dof<cbasis.extent(1); dof++) {
+                    for (size_t dim=0; dim<cbasis_grad.extent(3); dim++) {
+                      ugrad_sv(dim) += u_dof_sv(dof)*cbasis_grad(pt,dof,0,dim);
+                    }
                   } });
                 
               }
@@ -403,7 +426,10 @@ void PostprocessManager<Node>::computeObjective(vector<vector_RCP> &current_soln
                 auto p_sv = subview(p_ip, var, ALL());
                 auto p_dof_sv = subview(p_dof, var, ALL());
                 
-                parallel_for("grp response sensor uip", RangePolicy<AssemblyExec>(0, cbasis.extent(1)), MRHYDE_LAMBDA(const int dof) { p_sv(0) += p_dof_sv(dof) * cbasis(pt, dof, 0, 0); });
+                parallel_for("grp response sensor uip", RangePolicy<AssemblyExec>(0, 1), MRHYDE_LAMBDA(const int) {
+                  for (size_type dof=0; dof<cbasis.extent(1); dof++) {
+                    p_sv(0) += p_dof_sv(dof) * cbasis(pt, dof, 0, 0);
+                  } });
                 assembler->wkset[block]->setParamPoint(p_ip);
                 
                 if (btype == "HGRAD")
@@ -411,9 +437,11 @@ void PostprocessManager<Node>::computeObjective(vector<vector_RCP> &current_soln
                   auto cbasis_grad = objectives[r].sensor_basis_grad[bnum];
                   auto pgrad_sv = subview(pgrad_ip, var, ALL());
                   
-                  parallel_for("grp response sensor uip", RangePolicy<AssemblyExec>(0, cbasis.extent(1)), MRHYDE_LAMBDA(const int dof) {
-                    for (size_t dim=0; dim<cbasis_grad.extent(3); dim++) {
-                      pgrad_sv(dim) += p_dof_sv(dof)*cbasis_grad(pt,dof,0,dim);
+                  parallel_for("grp response sensor uip", RangePolicy<AssemblyExec>(0, 1), MRHYDE_LAMBDA(const int) {
+                    for (size_type dof=0; dof<cbasis.extent(1); dof++) {
+                      for (size_t dim=0; dim<cbasis_grad.extent(3); dim++) {
+                        pgrad_sv(dim) += p_dof_sv(dof)*cbasis_grad(pt,dof,0,dim);
+                      }
                     } });
                   assembler->wkset[block]->setParamGradPoint(pgrad_ip);
                 }
@@ -422,17 +450,24 @@ void PostprocessManager<Node>::computeObjective(vector<vector_RCP> &current_soln
             
             // Evaluate the response
             auto rdata = assembler->function_managers[block]->evaluate(objectives[r].name + " response", "point");
+            // Read back once: the response lives on the assembly device
+            Kokkos::View<ScalarT,AssemblyDevice> rval_dev("sensor response");
+            parallel_for("grp response sensor value", RangePolicy<AssemblyExec>(0, 1), MRHYDE_LAMBDA(const int) {
+              rval_dev() = rdata(0, 0);
+            });
+            ScalarT rval = 0.0;
+            Kokkos::deep_copy(rval, rval_dev);
             
             if (compute_response)
             {
-              sensordat(pt) = rdata(0, 0);
+              sensordat(pt) = rval;
             }
             
             if (compute_objective)
             {
               
               // Update the value of the objective
-              ScalarT diff = rdata(0, 0) - objectives[r].sensor_data(pt, tindex);
+              ScalarT diff = rval - sensor_data(pt, tindex);
               ScalarT sdiff = objectives[r].weight * diff * diff;
               totaldiff[r] += sdiff;
               if (check) {
@@ -474,14 +509,19 @@ void PostprocessManager<Node>::computeObjective(vector<vector_RCP> &current_soln
             assembler->updateWorkset(block, grp, 3, 0, true);
             
             auto regvals_tmp = assembler->function_managers[block]->evaluate(objectives[r].regularizations[reg].name, "ip");
-            View_Sc2 regvals("regvals", wts.extent(0), wts.extent(1));
+            // Kept across calls (every entry is written below): on a GPU each allocation fences the device
+            if (objective_regvals.extent(0) != wts.extent(0) || objective_regvals.extent(1) != wts.extent(1)) {
+              objective_regvals = View_Sc2("regvals", wts.extent(0), wts.extent(1));
+              objective_regvals_host = create_mirror_view(objective_regvals);
+            }
+            auto regvals = objective_regvals;
             
             parallel_for("grp objective", RangePolicy<AssemblyExec>(0, wts.extent(0)), MRHYDE_LAMBDA(const size_type elem) {
               for (size_type pt=0; pt<wts.extent(1); ++pt) {
                 regvals(elem,pt) = wts(elem,pt)*regvals_tmp(elem,pt);
               } });
             
-            auto regvals_sc_host = create_mirror_view(regvals);
+            auto regvals_sc_host = objective_regvals_host;
             deep_copy(regvals_sc_host, regvals);
             
             auto poffs = params->paramoffsets;

@@ -140,7 +140,7 @@ void CrystalElastic<EvalT>::computeLatticeTensor() {
   C_host(0,1,2,1) = c46_;
   C_host(1,0,2,1) = c46_;
   
-  //deep_copy(C,C_host);
+  deep_copy(C,C_host);
   
 }
 
@@ -155,14 +155,15 @@ void CrystalElastic<EvalT>::updateParams() {
   
   bool foundlam = false;
   auto lamvals = wkset->getParameter("lambda", foundlam);
+  // Parameter values live on the assembly device, so each is copied out instead of read on the host
   if (foundlam) {
-    lambda = lamvals(0);
+    Kokkos::deep_copy(lambda, Kokkos::subview(lamvals,0));
   }
   
   bool foundmu = false;
   auto muvals = wkset->getParameter("mu", foundlam);
   if (foundmu) {
-    mu = muvals(0);
+    Kokkos::deep_copy(mu, Kokkos::subview(muvals,0));
   }
   
   if (!foundlam || !foundmu) {
@@ -170,14 +171,14 @@ void CrystalElastic<EvalT>::updateParams() {
     bool foundym = false;
     auto ymvals = wkset->getParameter("youngs_mod", foundym);
     if (foundym) {
-      E = ymvals(0);
+      Kokkos::deep_copy(E, Kokkos::subview(ymvals,0));
     }
     
     EvalT nu = 0.0;
     bool foundpr = false;
     auto prvals = wkset->getParameter("poisson_ratio", foundpr);
     if (foundpr) {
-      nu = prvals(0);
+      Kokkos::deep_copy(nu, Kokkos::subview(prvals,0));
     }
     
     if (foundym && foundpr) {
@@ -333,6 +334,7 @@ void CrystalElastic<EvalT>::computeStress(Teuchos::RCP<Workset<EvalT> > & wkset,
   
   // compute S = Cr*E
   
+  auto Cr_ = Cr;
   parallel_for("CE stress 3D",
                RangePolicy<AssemblyExec>(0,wkset->numElem),
                MRHYDE_LAMBDA (const size_type e ) {
@@ -342,7 +344,7 @@ void CrystalElastic<EvalT>::computeStress(Teuchos::RCP<Workset<EvalT> > & wkset,
           stress(e,q,i,j) = 0.0;
           for ( int k = 0; k < dimension_; ++k ) {
             for ( int l = 0; l < dimension_; ++l ) {
-              stress(e,q,i,j) += Cr(e,i,j,k,l)*E(e,q,k,l);
+              stress(e,q,i,j) += Cr_(e,i,j,k,l)*E(e,q,k,l);
             } // end l
           } // end k
         } // end j
@@ -351,12 +353,16 @@ void CrystalElastic<EvalT>::computeStress(Teuchos::RCP<Workset<EvalT> > & wkset,
   });
   if (have_energy) {
     auto T = wkset->getSolutionField("e");
+    EvalT alpha_T_ = alpha_T;
+    EvalT lambda_ = lambda;
+    EvalT mu_ = mu;
+    EvalT e_ref_ = e_ref;
     parallel_for("CE stress 3D",
                  RangePolicy<AssemblyExec>(0,wkset->numElem),
                  MRHYDE_LAMBDA (const size_type e ) {
       for (int q=0; q<numip; q++) {
         for ( int i = 0; i < dimension_; ++i ) {
-          stress(e,q,i,i) += -alpha_T*(3*lambda+2*mu)*(T(e,q)-e_ref);
+          stress(e,q,i,i) += -alpha_T_*(3*lambda_+2*mu_)*(T(e,q)-e_ref_);
         }
       }
     });
@@ -373,8 +379,6 @@ void CrystalElastic<EvalT>::computeRotatedTensor(Teuchos::RCP<Workset<EvalT> > &
   
   Teuchos::TimeMonitor rtimer(*computeRotatedTensorTimer);
   
-  Kokkos::View<ScalarT**,AssemblyDevice> rl("CE-rl",3,3);
-  
   bool allow_rotations_ = allow_rotations;
   bool use_phi = wkset->have_rotation_phi;
   bool use_rotation = wkset->have_rotation;
@@ -390,11 +394,13 @@ void CrystalElastic<EvalT>::computeRotatedTensor(Teuchos::RCP<Workset<EvalT> > &
   }
   
   auto C_ = C;
+  auto Cr_ = Cr;
   
   parallel_for("CE stress 3D",
                RangePolicy<AssemblyExec>(0,wkset->numElem),
                MRHYDE_LAMBDA (const size_type e ) {
-      
+    // Per-thread rotation: a shared View would mix the rotations of elements running at the same time
+    ScalarT rl[3][3] = {};
     if (allow_rotations_) {
       if (use_phi) {
         // Read Bunge Angle in degrees
@@ -412,34 +418,34 @@ void CrystalElastic<EvalT>::computeRotatedTensor(Teuchos::RCP<Workset<EvalT> > &
         // Initialize rotation matrix
         
         // Compute rotation matrix
-        rl(0,0) = cos(phi1_)*cos(phi2_) - sin(phi1_)*cos(Phi_)*sin(phi2_);
-        rl(1,0) = sin(phi1_)*cos(phi2_) + cos(phi1_)*cos(Phi_)*sin(phi2_);
-        rl(2,0) = sin(Phi_)*sin(phi2_);
-        rl(0,1) = -cos(phi1_)*sin(phi2_) - sin(phi1_)*cos(Phi_)*cos(phi2_);
-        rl(1,1) = -sin(phi1_)*sin(phi2_) + cos(phi1_)*cos(Phi_)*cos(phi2_);
-        rl(2,1) = sin(Phi_)*cos(phi2_);
-        rl(0,2) = sin(phi1_)*sin(Phi_);
-        rl(1,2) = -cos(phi1_)*sin(Phi_);
-        rl(2,2) = cos(Phi_);
+        rl[0][0] = cos(phi1_)*cos(phi2_) - sin(phi1_)*cos(Phi_)*sin(phi2_);
+        rl[1][0] = sin(phi1_)*cos(phi2_) + cos(phi1_)*cos(Phi_)*sin(phi2_);
+        rl[2][0] = sin(Phi_)*sin(phi2_);
+        rl[0][1] = -cos(phi1_)*sin(phi2_) - sin(phi1_)*cos(Phi_)*cos(phi2_);
+        rl[1][1] = -sin(phi1_)*sin(phi2_) + cos(phi1_)*cos(Phi_)*cos(phi2_);
+        rl[2][1] = sin(Phi_)*cos(phi2_);
+        rl[0][2] = sin(phi1_)*sin(Phi_);
+        rl[1][2] = -cos(phi1_)*sin(Phi_);
+        rl[2][2] = cos(Phi_);
         
       }
       else if (use_rotation) {
         for(int i=0; i<3; i++) {
           for(int j=0; j<3; j++) {
-            rl(i,j) = rotation(e,i,j);
+            rl[i][j] = rotation(e,i,j);
           }
         }
       }
       else {
-        rl(0,0) = 1.0;
-        rl(1,1) = 1.0;
-        rl(2,2) = 1.0;
+        rl[0][0] = 1.0;
+        rl[1][1] = 1.0;
+        rl[2][2] = 1.0;
       }
     }
     else {
-      rl(0,0) = 1.0;
-      rl(1,1) = 1.0;
-      rl(2,2) = 1.0;
+      rl[0][0] = 1.0;
+      rl[1][1] = 1.0;
+      rl[2][2] = 1.0;
     }
     
     // Form rotate elasticity tensor
@@ -447,12 +453,12 @@ void CrystalElastic<EvalT>::computeRotatedTensor(Teuchos::RCP<Workset<EvalT> > &
       for ( int j = 0; j < dimension_; ++j ){
         for ( int k = 0; k < dimension_; ++k ){
           for ( int l = 0; l < dimension_; ++l ){
-            Cr(e,i,j,k,l) = 0.0;
+            Cr_(e,i,j,k,l) = 0.0;
             for ( int i1 = 0; i1 < dimension_; ++i1 ){
               for ( int j1 = 0; j1 < dimension_; ++j1 ){
                 for ( int k1 = 0; k1 < dimension_; ++k1 ){
                   for ( int l1 = 0; l1 < dimension_; ++l1 ){
-                    Cr(e,i,j,k,l) += rl(i,i1)*rl(j,j1)*rl(k,k1)*rl(l,l1)*C_(i1,j1,k1,l1);
+                    Cr_(e,i,j,k,l) += rl[i][i1]*rl[j][j1]*rl[k][k1]*rl[l][l1]*C_(i1,j1,k1,l1);
                   }
                 }
               }

@@ -98,23 +98,60 @@ void AssemblyManager<Node>::setJacobianConstraints(matrix_RCP & J, const vector<
                                                    const size_t & block, const bool & compute_disc_sens) {
   
   // given a "block" and the unknown field update jacobian to enforce Dirichlet BCs
-  for( size_t i=0; i<dofs[block].size(); i++ ) { // for each node
-    if (compute_disc_sens) {
-      int numcols = globalParamUnknowns; // TMW fix this!
-      for( int col=0; col<numcols; col++ ) {
-        ScalarT m_val = 0.0; // set ALL of the entries to 0 in the Jacobian
-        J->replaceGlobalValues(col, 1, &m_val, &dofs[block][i]);
+  // On the device, as for the side sets: the caller holds J's device view, so a host write would throw on a GPU
+  typedef typename Node::execution_space LA_exec;
+  auto J_kcrs = J->getLocalMatrixDevice();
+  auto colmap = J->getColMap();
+  const LO invalid = Teuchos::OrdinalTraits<LO>::invalid();
+  if (compute_disc_sens) {
+    // Zero the point DOFs' columns in every parameter row
+    Kokkos::View<bool*,LA_device> fixedcol("point DBC columns",J_kcrs.numCols());
+    auto fixedcol_host = Kokkos::create_mirror_view(fixedcol);
+    for (size_t i=0; i<dofs[block].size(); i++) {
+      LO col = colmap->getLocalElement(dofs[block][i]);
+      if (col != invalid) {
+        fixedcol_host(col) = true;
       }
     }
-    else {
-      GO numcols = J->getGlobalNumCols(); // TMW fix this!
-      for( GO col=0; col<numcols; col++ ) {
-        ScalarT m_val = 0.0; // set ALL of the entries to 0 in the Jacobian
-        J->replaceGlobalValues(dofs[block][i], 1, &m_val, &col);
+    Kokkos::deep_copy(fixedcol,fixedcol_host);
+    parallel_for("assembly point Dirichlet columns",
+                 RangePolicy<LA_exec>(0,J_kcrs.numRows()),
+                 MRHYDE_LAMBDA (const LO row ) {
+      for (auto k=J_kcrs.graph.row_map(row); k<J_kcrs.graph.row_map(row+1); ++k) {
+        if (fixedcol(J_kcrs.graph.entries(k))) {
+          J_kcrs.values(k) = 0.0;
+        }
       }
-      ScalarT val = 1.0; // set diagonal entry to 1
-      J->replaceGlobalValues(dofs[block][i], 1, &val, &dofs[block][i]);
+    });
+  }
+  else {
+    // Zero each point DOF's row and set its diagonal to 1
+    auto rowmap = J->getRowMap();
+    vector<LO> rows, diags;
+    for (size_t i=0; i<dofs[block].size(); i++) {
+      LO row = rowmap->getLocalElement(dofs[block][i]);
+      if (row != invalid) {
+        rows.push_back(row);
+        diags.push_back(colmap->getLocalElement(dofs[block][i]));
+      }
     }
+    Kokkos::View<LO*,LA_device> prows("point DBC rows",rows.size()), pdiags("point DBC diagonals",rows.size());
+    auto prows_host = Kokkos::create_mirror_view(prows);
+    auto pdiags_host = Kokkos::create_mirror_view(pdiags);
+    for (size_t i=0; i<rows.size(); i++) {
+      prows_host(i) = rows[i];
+      pdiags_host(i) = diags[i];
+    }
+    Kokkos::deep_copy(prows,prows_host);
+    Kokkos::deep_copy(pdiags,pdiags_host);
+    parallel_for("assembly point Dirichlet rows",
+                 RangePolicy<LA_exec>(0,prows.extent(0)),
+                 MRHYDE_LAMBDA (const size_t i ) {
+      LO row = prows(i);
+      for (auto k=J_kcrs.graph.row_map(row); k<J_kcrs.graph.row_map(row+1); ++k) {
+        J_kcrs.values(k) = (J_kcrs.graph.entries(k) == pdiags(i)) ? 1.0 : 0.0;
+      }
+    });
   }
 }
 
@@ -123,17 +160,23 @@ void AssemblyManager<Node>::setJacobianConstraints(matrix_RCP & J, const vector<
 
 template<class Node>
 void AssemblyManager<Node>::setJacobianConstraints(matrix_RCP & J,
-                                                   const vector<LO> & dofs,
+                                                   const Kokkos::View<LO*,LA_device> & dofs,
                                                    const bool & compute_disc_sens) {
   
   if (compute_disc_sens) {
     // nothing to do here
   }
   else {
-    for( size_t i=0; i<dofs.size(); i++ ) {
-      ScalarT val = 1.0; // set diagonal entry to 1
-      J->replaceLocalValues(dofs[i], 1, &val, &dofs[i]);
-    }
+    // On the device: the caller holds J's device view, so a host write would throw on a GPU
+    typedef typename Node::execution_space LA_exec;
+    auto J_kcrs = J->getLocalMatrixDevice();
+    parallel_for("assembly Dirichlet diagonal",
+                 RangePolicy<LA_exec>(0,dofs.extent(0)),
+                 MRHYDE_LAMBDA (const size_t i ) {
+      LO cols[1] = {dofs(i)};
+      ScalarT val[1] = {1.0}; // set diagonal entry to 1
+      J_kcrs.replaceValues(cols[0],cols,1,val,false,false);
+    });
   }
 }
 
@@ -155,6 +198,8 @@ void AssemblyManager<Node>::computeConstraintProjection(const size_t & set, vect
   //           Will take a fair bit of work to generalize to all cases
   
   auto localMatrix = mass->getLocalMatrixHost();
+  auto fixed_host = Kokkos::create_mirror_view(isFixedDOF[set]);
+  Kokkos::deep_copy(fixed_host, isFixedDOF[set]);
   
   for (size_t block=0; block<boundary_groups.size(); ++block) {
     //wkset[block]->setTime(time);
@@ -175,7 +220,7 @@ void AssemblyManager<Node>::computeConstraintProjection(const size_t & set, vect
       for (int c=0; c<numElem; c++) {
         for( size_t row=0; row<LIDs.extent(1); row++ ) {
           LO rowIndex = LIDs(c,row);
-          if (isFixedDOF[set](rowIndex)) {
+          if (fixed_host(rowIndex)) {
             ScalarT val = host_rhs(c,row);
             rhs->sumIntoLocalValue(rowIndex,0, val);
             if (lumpmass) {
@@ -215,7 +260,7 @@ void AssemblyManager<Node>::computeConstraintProjection(const size_t & set, vect
       for (size_t c=0; c<groups[block][grp]->numElem; c++) {
         for( size_type row=0; row<LIDs.extent(1); row++ ) {
           LO rowIndex = LIDs(c,row);
-          if (!isFixedDOF[set](rowIndex)) {
+          if (!fixed_host(rowIndex)) {
             ScalarT vals[1];
             LO cols[1];
             vals[0] = 1.0;
@@ -248,11 +293,10 @@ void AssemblyManager<Node>::dofConstraints(const size_t & set, matrix_RCP & J, v
   Teuchos::TimeMonitor localtimer(*dbc_timer);
   
   if (usestrongDBCs) {
-    vector<vector<vector<LO> > > dbcDOFs = disc->dbc_dofs[set];
-    for (size_t block=0; block<dbcDOFs.size(); block++) {
-      for (size_t var=0; var<dbcDOFs[block].size(); var++) {
+    for (size_t block=0; block<fixedDOF[set].size(); block++) {
+      for (size_t var=0; var<fixedDOF[set][block].size(); var++) {
         if (compute_jacobian) {
-          this->setJacobianConstraints(J,dbcDOFs[block][var],compute_disc_sens);
+          this->setJacobianConstraints(J,fixedDOF[set][block][var],compute_disc_sens);
         }
       }
     }

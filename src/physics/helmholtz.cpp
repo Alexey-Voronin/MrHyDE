@@ -131,6 +131,9 @@ void helmholtz<EvalT>::volumeResidual() {
   Teuchos::TimeMonitor resideval(*volumeResidualFill);
   
   // TMW: this won't actually work on a GPU ... need to use subviews of sol, etc. and remove conditionals
+  bool fractional_ = fractional;
+  int ur_num_ = ur_num;
+  int ui_num_ = ui_num;
   parallel_for("helmholtz volume resid",
                RangePolicy<AssemblyExec>(0,wkset->numElem),
                MRHYDE_LAMBDA (const int e ) {
@@ -170,8 +173,8 @@ void helmholtz<EvalT>::volumeResidual() {
           dvidz = uibasis_grad(e,i,k,2);
         }
         
-        if(!fractional) {       // fractional exponent on time operator or i_omega in frequency mode
-          int resindex = offsets(ur_num,i);
+        if(!fractional_) {       // fractional exponent on time operator or i_omega in frequency mode
+          int resindex = offsets(ur_num_,i);
           res(e,resindex) += (-omega2r(e,k)*(ur*vr + ui*vi) + omega2i(e,k)*(ui*vr - ur*vi)
           + (c2r_x(e,k)*(durdx*dvrdx + duidx*dvidx)
              + c2r_y(e,k)*(durdy*dvrdy + duidy*dvidy)
@@ -181,7 +184,7 @@ void helmholtz<EvalT>::volumeResidual() {
              - c2i_z(e,k)*(duidz*dvrdz - durdz*dvidz))
           - (source_r(e,k)*vr + source_i(e,k)*vi))*wts(e,k); // TMW: how can both vr and vi appear in this equation?
           
-          resindex = offsets(ui_num,i);
+          resindex = offsets(ui_num_,i);
           
           res(e,resindex) += (-omega2r(e,k)*(ui*vr - ur*vi) - omega2i(e,k)*(ur*vr + ui*vi)
           + (c2r_x(e,k)*(duidx*dvrdx - durdx*dvidx)
@@ -195,7 +198,7 @@ void helmholtz<EvalT>::volumeResidual() {
         else {
           EvalT omegar_val = sqrt(omega2r(e,k));
           EvalT omegai_val = sqrt(omega2i(e,k));
-          int resindex = offsets(ur_num,i);
+          int resindex = offsets(ur_num_,i);
           
           res(e,resindex) += (alphaHr(e,k)*pow(omegar_val,2.0*freqExp(e,k))*(ur*vr + ui*vi)
           + alphaHr(e,k)*pow(omegar_val,2.0*freqExp(e,k))*(-ui*vr + ur*vi)
@@ -209,7 +212,7 @@ void helmholtz<EvalT>::volumeResidual() {
              - c2i_z(e,k)*(duidz*dvrdz - durdz*dvidz))
           - (source_r(e,k)*vr + source_i(e,k)*vi))*wts(e,k);
           
-          resindex = offsets(ui_num,i);
+          resindex = offsets(ui_num_,i);
           
           res(e,resindex) += (alphaHr(e,k)*pow(omegar_val,2.0*freqExp(e,k))*(ui*vr - ur*vi)
           + alphaHr(e,k)*pow(omegar_val,2.0*freqExp(e,k))*(ur*vr + ui*vi)

@@ -171,6 +171,10 @@ void levelSet<EvalT>::volumeResidual()
                                        funcs.R);
   }  
 
+  // Copies for the kernel: it runs on the device, where this object is not accessible
+  const bool useRothermal_ = useRothermal;
+  const ScalarT zero_tol_  = zero_tol;
+
   // loop over elements
   Kokkos::parallel_for("levelSet volume resid 2D",
                        RangePolicy<AssemblyExec>(0, wkset->numElem),
@@ -193,11 +197,11 @@ void levelSet<EvalT>::volumeResidual()
 
       EvalT gradNorm = sqrt(dPhi_dx(elem, pt) * dPhi_dx(elem, pt) +
                             dPhi_dy(elem, pt) * dPhi_dy(elem, pt) +
-                            zero_tol * zero_tol);
+                            zero_tol_ * zero_tol_);
 
 
       // the velocity terms depends on if using rothermal
-      if (useRothermal) {
+      if (useRothermal_) {
 
         velMag = fields.ROS(elem, pt);
 
@@ -205,7 +209,7 @@ void levelSet<EvalT>::volumeResidual()
 
         velMag = sqrt(xvel(elem, pt) * xvel(elem, pt) +
                       yvel(elem, pt) * yvel(elem, pt) +
-                      zero_tol * zero_tol);
+                      zero_tol_ * zero_tol_);
 
       }
 
@@ -236,12 +240,12 @@ void levelSet<EvalT>::volumeResidual()
       // gradient norm required for penalty term
       EvalT gradNorm = sqrt(dPhi_dx(elem, pt) * dPhi_dx(elem, pt) +
                             dPhi_dy(elem, pt) * dPhi_dy(elem, pt) +
-                            zero_tol * zero_tol);
+                            zero_tol_ * zero_tol_);
       EvalT invGrad = 1.0 / gradNorm;
 
 
       // the velocity terms depends on if using rothermal
-      if (useRothermal) {
+      if (useRothermal_) {
         ux = fields.ROS(elem, pt) * dPhi_dx(elem, pt) / gradNorm;
         uy = fields.ROS(elem, pt) * dPhi_dy(elem, pt) / gradNorm;
       } else {
@@ -302,7 +306,7 @@ KOKKOS_FUNCTION EvalT levelSet<EvalT>::computeTau(
   const EvalT & xvl,
   const EvalT & yvl,
   const ScalarT & h
-) const
+)
 {
   
   constexpr ScalarT C = 0.5;
@@ -363,11 +367,12 @@ levelSet<EvalT>::getDerivedValues()
 
   // allocate memory for gradNorm
   View_EvalT2 gradNorm("gradNorm", numElem, numQuad);
+  ScalarT zero_tol_ = zero_tol;
   Kokkos::parallel_for("levelSet::computeGradNorm",
                        RangePolicy<AssemblyExec>(0, numElem),
                        MRHYDE_LAMBDA(const int e) {
     for (int q = 0; q < numQuad; ++q) {
-      gradNorm(e,q) = sqrt(dPhi_dx(e,q) * dPhi_dx(e,q) + dPhi_dy(e,q) * dPhi_dy(e,q) + zero_tol);
+      gradNorm(e,q) = sqrt(dPhi_dx(e,q) * dPhi_dx(e,q) + dPhi_dy(e,q) * dPhi_dy(e,q) + zero_tol_);
     }
   });
 
