@@ -74,6 +74,19 @@ namespace MrHyDE {
     
     void setWorkset(Teuchos::RCP<Workset<EvalT> > & wkset_);
 
+    template<class OffT>
+    bool volumeResidualETeam(View_EvalT2 uE, View_EvalT2 uEt, View_EvalT2 uB,
+                             View_Sc4 tE, View_Sc4 tEt, View_Sc4 tB, View_Sc4 tbasis, View_Sc4 tcurl, View_Sc2 twts,
+                             Kokkos::View<LO*,AssemblyDevice> key, const bool hk, View_EvalT2 res, OffT off,
+                             Vista<EvalT> mu, Vista<EvalT> epsilon, Vista<EvalT> sigma, Vista<EvalT> rindex,
+                             Vista<EvalT> current_x, Vista<EvalT> current_y, Vista<EvalT> current_z);
+
+    template<class OffT>
+    bool volumeResidualETensor(View_EvalT2 uE, View_EvalT2 uEt, View_EvalT2 uB, View_Sc2 twts,
+                               Kokkos::View<LO*,AssemblyDevice> key, const bool hk, View_EvalT2 res, OffT off,
+                               Vista<EvalT> mu, Vista<EvalT> epsilon, Vista<EvalT> sigma, Vista<EvalT> rindex,
+                               Vista<EvalT> current_x, Vista<EvalT> current_y, Vista<EvalT> current_z);
+
   private:
     
     int Enum, Bnum, spaceDim;
