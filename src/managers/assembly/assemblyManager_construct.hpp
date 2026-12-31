@@ -42,9 +42,19 @@ comm(comm_), settings(settings_), mesh(mesh_), disc(disc_), physics(physics_), p
   allow_autotune = settings->sublist("Solver").get<bool>("enable autotune",true);
   store_nodes = settings->sublist("Solver").get<bool>("store nodes",true);
   
-  //if (settings->isSublist("Subgrid")) {
-  //assembly_partitioning = "subgrid-preserving";
-  //}
+  // The DtN subgrid model sets up one subgrid per group from the group's macro boundary sides, so its groups must share them
+  if (settings->isSublist("Subgrid")) {
+    const Teuchos::ParameterList & subgrid = settings->sublist("Subgrid");
+    bool dtn = subgrid.isParameter("subgrid model") && subgrid.get<string>("subgrid model") == "DtN";
+    for (Teuchos::ParameterList::ConstIterator it = subgrid.begin(); it != subgrid.end(); ++it) {
+      const string & name = subgrid.name(it);
+      dtn = dtn || (subgrid.isSublist(name) && subgrid.sublist(name).isParameter("subgrid model") &&
+                    subgrid.sublist(name).get<string>("subgrid model") == "DtN");
+    }
+    if (dtn) {
+      assembly_partitioning = "subgrid-preserving";
+    }
+  }
   
   string solver_type = settings->sublist("Solver").get<string>("solver","none"); // or "transient"
   isTransient = false;

@@ -108,6 +108,16 @@ if abs(dyerr-refdyerr) > aeps :
   print('  Failure: L2 error for dy too large.')
   status += 1
 
+# The same errors with all four macro elements in one workset
+status += its.call('mpiexec -n 1 ../../mrhyde input_ws4.yaml >& mrhyde_ws4.log')
+for key, col in (('L2-face norm of the error for dx', 9), ('L2-face norm of the error for dy', 9),
+                 ('L2 norm of the error for dx', 11), ('L2 norm of the error for dy', 11)):
+  err = [float(l.split()[col]) for l in open('mrhyde_ws4.log') if key in l]
+  ref = [float(l.split()[col]) for l in open(reflog) if key in l]
+  if not err or abs(err[-1] - ref[-1]) > aeps:
+    print('  Failure: %s with workset size 4.' % key)
+    status += 1
+
 # ------------------------------
 # ------------------------------
 # ------------------------------

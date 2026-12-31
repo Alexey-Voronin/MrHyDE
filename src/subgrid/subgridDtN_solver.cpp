@@ -1563,7 +1563,7 @@ void SubGridDtN_Solver::updateFlux(ViewType u_kv,
   
   for (size_t e=0; e<assembler->boundary_groups[macrogrp].size(); e++) {
 
-    //if (assembler->boundary_groups[macrogrp][e]->sidename == "interior") {
+    if (assembler->boundary_groups[macrogrp][e]->sidename == "interior") {
       {
         Teuchos::TimeMonitor localwktimer(*sgfemFluxWksetTimer);
         assembler->updateDataBoundaryAD(macrogrp, e);
@@ -1572,7 +1572,7 @@ void SubGridDtN_Solver::updateFlux(ViewType u_kv,
       
       auto cwts = assembler->wkset_AD[0]->wts_side;
       ScalarT h = 0.0;
-      //assembler->wkset_AD[0]->sidename = "interior";
+      assembler->wkset_AD[0]->sidename = "interior";
       {
         Teuchos::TimeMonitor localcelltimer(*sgfemFluxCellTimer);
         
@@ -1602,7 +1602,7 @@ void SubGridDtN_Solver::updateFlux(ViewType u_kv,
           });
         }
       }
-    //}
+    }
   }
   assembler->wkset_AD[0]->isOnSide = false;
 
