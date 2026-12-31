@@ -38,8 +38,7 @@ void AnalysisManager::recoverSolution(vector_RCP &solution, string &data_type,
                                             std::istream_iterator<ScalarT>()));
     }
 
-    typedef typename SolverNode::device_type LA_device;
-    auto sol_view = solution->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
+    auto sol_view = solution->getLocalViewHost(Tpetra::Access::ReadWrite);
     for (size_type i = 0; i < values.size(); ++i)
     {
       sol_view(i, 0) = values[i][0];
@@ -138,8 +137,7 @@ void AnalysisManager::updateRotationData(const int &newrandseed)
     {
       int numElem = solver_->assembler->groups[block][grp]->numElem;
       // Filled on the host, then copied: the group data lives on the assembly device
-      auto data_host = Kokkos::create_mirror_view(solver_->assembler->groups[block][grp]->data);
-      Kokkos::deep_copy(data_host, solver_->assembler->groups[block][grp]->data);
+      auto data_host = Kokkos::create_mirror_view_and_copy(HostMem(), solver_->assembler->groups[block][grp]->data);
       for (int c = 0; c < numElem; c++)
       {
         int cnode = solver_->assembler->groups[block][grp]->data_seed[c];
@@ -156,8 +154,7 @@ void AnalysisManager::updateRotationData(const int &newrandseed)
     for (size_t grp = 0; grp < solver_->assembler->boundary_groups[block].size(); ++grp)
     {
       int numElem = solver_->assembler->boundary_groups[block][grp]->numElem;
-      auto data_host = Kokkos::create_mirror_view(solver_->assembler->boundary_groups[block][grp]->data);
-      Kokkos::deep_copy(data_host, solver_->assembler->boundary_groups[block][grp]->data);
+      auto data_host = Kokkos::create_mirror_view_and_copy(HostMem(), solver_->assembler->boundary_groups[block][grp]->data);
       for (int e = 0; e < numElem; ++e)
       {
         int cnode = solver_->assembler->boundary_groups[block][grp]->data_seed[e];
@@ -296,16 +293,14 @@ void AnalysisManager::readExoForwardSolve()
 void AnalysisManager::writeSolutionToText(string &filename, vector<vector<vector_RCP>> &soln,
                                           const bool &only_write_final)
 {
-  typedef typename SolverNode::device_type LA_device;
   // vector<vector<vector_RCP> > soln = postproc_->soln[0]->extractAllData();
   int index = 0; // forget what this is for
   size_type numVecs = soln[index].size();
-  auto v0_view = soln[index][0]->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
-  size_type numEnt = v0_view.extent(0);
-  View_Sc2 all_data("data for writing", numEnt, numVecs);
+  size_type numEnt = soln[index][0]->getLocalLength();
+  Kokkos::View<ScalarT **, HostDevice> all_data("data for writing", numEnt, numVecs);
   for (size_type v = 0; v < numVecs; ++v)
   {
-    auto vec_view = soln[index][v]->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
+    auto vec_view = soln[index][v]->getLocalViewHost(Tpetra::Access::ReadOnly);
     for (size_type i = 0; i < numEnt; ++i)
     {
       all_data(i, v) = vec_view(i, 0);

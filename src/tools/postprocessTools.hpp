@@ -178,8 +178,12 @@ namespace MrHyDE {
     bool save_data, is_transient;
     vector<regularization> regularizations;
     vector<ScalarT> response_times, objective_times, objective_values;
+    vector<ScalarT> objective_eval_times; // the workset time each record evaluated the integrand at
     ScalarT objective_end_term = 0.0; // global (summed over ranks) end-point terms added to the time integral
     ExplicitPart explicit_part[2] = {ExplicitPart::Other, ExplicitPart::Other}; // set by PostprocessManager::checkExplicitForms
+    // An objective that reads t: 0 or 1 times the energy of the E and B parts at record k (k = 0 at t_0); empty: 1
+    vector<ScalarT> explicit_factor[2];
+    vector<ScalarT> explicit_window_times; // the record times explicit_factor was probed at
     vector<ScalarT> objective_unweighted_self; // magnitude-check only
     vector<vector<ScalarT>> regularization_unweighted; // magnitude-check only
     vector<ScalarT> scalar_response_data; // [time] or [realization]

@@ -320,7 +320,7 @@ vector<vector<int> > AssemblyManager<Node>::identifySubgridModels() {
             auto usagecheck = function_managers_AD[block]->evaluate(multiscale_manager->subgridModels[s]->name + " usage","ip");
             
             Kokkos::View<ScalarT**,AssemblyDevice> usagecheck_tmp("temp usage check",
-                                                                  function_managers[block]->num_elem_,
+                                                                  groups[block][grp]->numElem,
                                                                   function_managers[block]->num_ip_);
                                                                   
             parallel_for("assembly copy LIDs",
@@ -446,8 +446,7 @@ void AssemblyManager<Node>::importMeshData() {
         auto centers_host = create_mirror_view(centers);
         deep_copy(centers_host,centers);
         // Filled on the host, then copied: the group data lives on the assembly device
-        auto data_host = create_mirror_view(groups[block][grp]->data);
-        deep_copy(data_host,groups[block][grp]->data);
+        auto data_host = Kokkos::create_mirror_view_and_copy(HostMem(), groups[block][grp]->data);
         
         for (int c=0; c<numElem; c++) {
           ScalarT distance = 0.0;
@@ -480,8 +479,7 @@ void AssemblyManager<Node>::importMeshData() {
         auto centers = mesh->getElementCenters(nodes, boundary_groups[block][grp]->group_data->cell_topo);
         auto centers_host = create_mirror_view(centers);
         deep_copy(centers_host,centers);
-        auto data_host = create_mirror_view(boundary_groups[block][grp]->data);
-        deep_copy(data_host,boundary_groups[block][grp]->data);
+        auto data_host = Kokkos::create_mirror_view_and_copy(HostMem(), boundary_groups[block][grp]->data);
         
         for (int c=0; c<numElem; c++) {
           ScalarT distance = 0.0;
@@ -746,22 +744,29 @@ View_Sc2 AssemblyManager<Node>::getQuadratureData(string & block) {
     totalip += wts.extent(0)*wts.extent(1); // stored as [elem,pt]
   }
   View_Sc2 qdata("quadrature data", totalip, dimension+1);
+  auto qdata_mirror = Kokkos::create_mirror_view(qdata);
     
   size_t prog = 0;
   for (size_t grp=0; grp<groups[blockindex].size(); ++grp) {
     // These might be stored as compressed views, so use this functionality to get actual data
     View_Sc2 wts = groups[blockindex][grp]->getWts();
     vector<View_Sc2> ip = groups[blockindex][grp]->getIntegrationPts();
+    auto wts_mirror = Kokkos::create_mirror_view_and_copy(HostMem(), wts);
+    vector<View_Sc2::host_mirror_type> ip_mirror(ip.size());
+    for (size_t dim=0; dim<ip.size(); ++dim) {
+      ip_mirror[dim] = Kokkos::create_mirror_view_and_copy(HostMem(), ip[dim]);
+    }
     for (size_t elem=0; elem<wts.extent(0); ++elem) {
       for (size_t pt=0; pt<wts.extent(1); ++pt) {
         for (size_t dim=0; dim<dimension; ++dim) {
-          qdata(prog,dim) = ip[dim](elem,pt);
+          qdata_mirror(prog,dim) = ip_mirror[dim](elem,pt);
         }
-        qdata(prog,dimension) = wts(elem,pt);
+        qdata_mirror(prog,dimension) = wts_mirror(elem,pt);
         ++prog;
       }
     }
   }
+  Kokkos::deep_copy(qdata, qdata_mirror);
   
   debugger->print("**** Finished AssemblyManager::getQuadratureData");
   
@@ -791,6 +796,7 @@ View_Sc2 AssemblyManager<Node>::getboundaryQuadratureData(string & block, string
     }
   }
   View_Sc2 qdata("quadrature data", totalip, 2*dimension+1); // [ip wts normals]
+  auto qdata_mirror = Kokkos::create_mirror_view(qdata);
   
   size_t prog = 0;
   for (size_t grp=0; grp<boundary_groups[blockindex].size(); ++grp) {
@@ -799,20 +805,29 @@ View_Sc2 AssemblyManager<Node>::getboundaryQuadratureData(string & block, string
       View_Sc2 wts = boundary_groups[blockindex][grp]->wts;
       vector<View_Sc2> ip = boundary_groups[blockindex][grp]->ip;
       vector<View_Sc2> normals = boundary_groups[blockindex][grp]->normals;
+      auto wts_mirror = Kokkos::create_mirror_view_and_copy(HostMem(), wts);
+      vector<View_Sc2::host_mirror_type> ip_mirror(ip.size()), normals_mirror(normals.size());
+      for (size_t dim=0; dim<ip.size(); ++dim) {
+        ip_mirror[dim] = Kokkos::create_mirror_view_and_copy(HostMem(), ip[dim]);
+      }
+      for (size_t dim=0; dim<normals.size(); ++dim) {
+        normals_mirror[dim] = Kokkos::create_mirror_view_and_copy(HostMem(), normals[dim]);
+      }
       for (size_t elem=0; elem<wts.extent(0); ++elem) {
         for (size_t pt=0; pt<wts.extent(1); ++pt) {
           for (size_t dim=0; dim<dimension; ++dim) {
-            qdata(prog,dim) = ip[dim](elem,pt);
+            qdata_mirror(prog,dim) = ip_mirror[dim](elem,pt);
           }
-          qdata(prog,dimension) = wts(elem,pt);
+          qdata_mirror(prog,dimension) = wts_mirror(elem,pt);
           for (size_t dim=0; dim<dimension; ++dim) {
-            qdata(prog,dimension+dim+1) = normals[dim](elem,pt);
+            qdata_mirror(prog,dimension+dim+1) = normals_mirror[dim](elem,pt);
           }
           ++prog;
         }
       }
     }
   }
+  Kokkos::deep_copy(qdata, qdata_mirror);
   return qdata;
 }
 
@@ -926,10 +941,8 @@ void AssemblyManager<Node>::importNewMicrostructure(int & randSeed, View_Sc2 see
   
   auto centers = mesh->getElementCenters(totalNodes, groups[0][0]->group_data->cell_topo);
   // The seed search and the data fill run on the host; centers, seeds and group data live on the assembly device
-  auto centers_host = create_mirror_view(centers);
-  deep_copy(centers_host,centers);
-  auto seeds_host = create_mirror_view(seeds);
-  deep_copy(seeds_host,seeds);
+  auto centers_host = Kokkos::create_mirror_view_and_copy(HostMem(), centers);
+  auto seeds_host = Kokkos::create_mirror_view_and_copy(HostMem(), seeds);
   
   ////////////////////////////////////////////////////////////////////////////////
   // Find the closest seeds
@@ -964,8 +977,7 @@ void AssemblyManager<Node>::importNewMicrostructure(int & randSeed, View_Sc2 see
   for (size_t block=0; block<groups.size(); ++block) {
     for (size_t grp=0; grp<groups[block].size(); ++grp) {
       int numElem = groups[block][grp]->numElem;
-      auto data_host = create_mirror_view(groups[block][grp]->data);
-      deep_copy(data_host,groups[block][grp]->data);
+      auto data_host = Kokkos::create_mirror_view_and_copy(HostMem(), groups[block][grp]->data);
       
       for (int c=0; c<numElem; c++) {
         

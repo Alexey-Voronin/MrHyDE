@@ -211,7 +211,7 @@ void PostprocessManager<Node>::importSensorsFromExodus(const int &objID)
       Kokkos::deep_copy(cpt_sub, pp_sub);
 
       Kokkos::View<LO *, AssemblyDevice> cids("current local elem ids", 1);
-      cids(0) = assembler->groups[block][sowners(pt, 0)]->localElemID(sowners(pt, 1));
+      Kokkos::deep_copy(cids, subview(assembler->groups[block][sowners(pt, 0)]->localElemID, std::make_pair(sowners(pt, 1), sowners(pt, 1) + 1)));
       // auto nodes = mesh->getMyNodes(block, assembler->groups[block][sowners(pt,0)]->localElemID);
       // auto nodes_sv = subview(nodes,sowners(pt,1),ALL(),ALL());
       // DRV cnodes("subnodes",1,nodes.extent(1),nodes.extent(2));
@@ -222,13 +222,12 @@ void PostprocessManager<Node>::importSensorsFromExodus(const int &objID)
       Kokkos::DynRankView<Intrepid2::Orientation, PHX::Device> corientation("curr orient", 1);
 
       DRV refpt_tmp = assembler->disc->mapPointsToReference(cpt, cids, block, assembler->groupData[block]->cell_topo);
-      for (size_type d = 0; d < refpt_tmp.extent(2); ++d)
-      {
-        refpt(0, d) = refpt_tmp(0, 0, d);
-      }
+      auto refpt_sub = subview(refpt, 0, ALL());
+      auto refpt_tmp_sub = subview(refpt_tmp, 0, 0, ALL());
+      Kokkos::deep_copy(refpt_sub, refpt_tmp_sub);
 
       auto orient = assembler->groups[block][sowners(pt, 0)]->orientation;
-      corientation(0) = orient(sowners(pt, 1));
+      Kokkos::deep_copy(corientation, subview(orient, Kokkos::make_pair(sowners(pt, 1), sowners(pt, 1) + 1)));
       for (size_t k = 0; k < assembler->disc->basis_pointers[block].size(); k++)
       {
         auto basis_ptr = assembler->disc->basis_pointers[block][k];
@@ -661,11 +660,12 @@ void PostprocessManager<Node>::importSensorsOnQuadrature(const int &objID)
   // ========================================
 
   View_Sc2 qdata = assembler->getQuadratureData(blocknames[block]); // [pts wts]
+  auto qdata_host = Kokkos::create_mirror_view_and_copy(HostMem(), qdata);
   
   Kokkos::View<double **, HostDevice> spts_host("sensor points", qdata.extent(0), qdata.extent(1)-1); // strip off wts
   for (size_t i=0; i<qdata.extent(0); ++i) {
     for (size_t j=0; j<qdata.extent(1)-1; ++j) {
-      spts_host(i,j) = qdata(i,j);
+      spts_host(i,j) = qdata_host(i,j);
     }
   }
   // ========================================
@@ -784,11 +784,12 @@ void PostprocessManager<Node>::importSensorsOnBndryQuadrature(const int &objID)
     }
   }
   View_Sc2 qdata = assembler->getboundaryQuadratureData(blocknames[block], sideSets[sidenum]); // [pts wts normals]
+  auto qdata_host = Kokkos::create_mirror_view_and_copy(HostMem(), qdata);
   
   Kokkos::View<double **, HostDevice> spts_host("sensor points", qdata.extent(0), qdata.extent(1)-dimension-1); // strip off wts
   for (size_t i=0; i<qdata.extent(0); ++i) {
     for (size_t j=0; j<qdata.extent(1)-dimension-1; ++j) {
-      spts_host(i,j) = qdata(i,j);
+      spts_host(i,j) = qdata_host(i,j);
     }
   }
   
@@ -938,7 +939,7 @@ void PostprocessManager<Node>::computeSensorBasis(const int &objID)
     Kokkos::deep_copy(cpt_sub, pp_sub);
 
     Kokkos::View<LO *, AssemblyDevice> cids("current local elemids", 1);
-    cids(0) = assembler->groups[block][sowners(pt, 0)]->localElemID(sowners(pt, 1));
+    Kokkos::deep_copy(cids, subview(assembler->groups[block][sowners(pt, 0)]->localElemID, std::make_pair(sowners(pt, 1), sowners(pt, 1) + 1)));
     // auto nodes = mesh->getMyNodes(block, assembler->groups[block][sowners(pt,0)]->localElemID);
     // auto nodes_sv = subview(nodes,sowners(pt,1),ALL(),ALL());
     // DRV cnodes("subnodes",1,nodes.extent(1),nodes.extent(2));
@@ -950,10 +951,9 @@ void PostprocessManager<Node>::computeSensorBasis(const int &objID)
 
     DRV refpt_tmp = assembler->disc->mapPointsToReference(cpt, cids, block, assembler->groupData[block]->cell_topo);
 
-    for (size_type d = 0; d < refpt_tmp.extent(2); ++d)
-    {
-      refpt(0, d) = refpt_tmp(0, 0, d);
-    }
+    auto refpt_sub = subview(refpt, 0, ALL());
+    auto refpt_tmp_sub = subview(refpt_tmp, 0, 0, ALL());
+    Kokkos::deep_copy(refpt_sub, refpt_tmp_sub);
 
     // auto orient = assembler->groups[block][sowners(pt,0)]->orientation;
     // corientation(0) = orient(sowners(pt,1));
@@ -1091,7 +1091,7 @@ void PostprocessManager<Node>::locateSensorPoints(const int & block,
             }
             deep_copy(phys_pt, phys_pt_host);
             Kokkos::View<LO *, AssemblyDevice> cids("current local elem ids", 1);
-            cids(0) = assembler->groups[block][grp]->localElemID(p);
+            Kokkos::deep_copy(cids, subview(assembler->groups[block][grp]->localElemID, std::make_pair(p, p + 1)));
             // DRV cnodes("current nodes",1,nodes.extent(1), nodes.extent(2));
             // auto n_sub = subview(nodes,p,ALL(),ALL());
             // auto cn_sub = subview(cnodes,0,ALL(),ALL());
@@ -1224,6 +1224,22 @@ void PostprocessManager<Node>::computeSensorSolution(vector<vector_RCP> &current
         Kokkos::View<ScalarT ***, HostDevice> sensordat("sensor solution", objectives[r].numSensors, numSols, dimension);
         objectives[r].response_times.push_back(current_time); // might store this somewhere else
 
+        // A host copy of the strided element slice of sol fails on CUDA, so it goes through a contiguous View
+        vector<View_Sc2> cu_cont;
+        vector<View_Sc2::host_mirror_type> cu_cont_host;
+        vector<View_Sc4::host_mirror_type> sensor_basis_host;
+        // A rank without elements of the block has no sol to size these from, and no sensors to read them
+        if (objectives[r].numSensors > 0) {
+          for (size_t set = 0; set < varlist.size(); ++set) {
+            View_Sc2 cu_set("sensor dofs", assembler->groupData[block]->sol[set].extent(1), assembler->groupData[block]->sol[set].extent(2));
+            cu_cont.push_back(cu_set);
+            cu_cont_host.push_back(create_mirror_view(cu_set));
+          }
+          for (size_t k = 0; k < objectives[r].sensor_basis.size(); ++k) {
+            sensor_basis_host.push_back(Kokkos::create_mirror_view_and_copy(HostMem(), objectives[r].sensor_basis[k]));
+          }
+        }
+
         for (size_t pt = 0; pt < objectives[r].numSensors; ++pt) {
 
           size_t solprog = 0;
@@ -1235,11 +1251,12 @@ void PostprocessManager<Node>::computeSensorSolution(vector<vector_RCP> &current
               assembler->performGather(set, block, grp_owner, sol_kv[set], 0, 0);
             }
             auto cu = subview(assembler->groupData[block]->sol[set], elem_owner, ALL(), ALL());
-            auto cu_host = create_mirror_view(cu);
+            auto cu_host = cu_cont_host[set];
+            deep_copy(cu_cont[set], cu);
             // KokkosTools::print(assembler->groups[block][grp_owner]->u[set]);
-            deep_copy(cu_host, cu);
+            deep_copy(cu_host, cu_cont[set]);
             for (size_type var = 0; var < numDOF.extent(0); var++) {
-              auto cbasis = objectives[r].sensor_basis[assembler->wkset[block]->set_usebasis[set][var]];
+              auto cbasis = sensor_basis_host[assembler->wkset[block]->set_usebasis[set][var]];
               for (size_type dof = 0; dof < cbasis.extent(1); ++dof) {
                 for (size_type dim = 0; dim < cbasis.extent(3); ++dim) {
                   // sensordat(pt,solprog,dim) += cu_host(solprog,dof)*cbasis(pt,dof,0,dim);

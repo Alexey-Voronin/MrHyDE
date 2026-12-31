@@ -1401,16 +1401,17 @@ void SubGridDtN2::writeSolution(const ScalarT & time, const string & append) {
     
     if (groups[0][0]->group_data->have_phi || groups[0][0]->group_data->have_rotation || groups[0][0]->group_data->have_extra_data) {
       int eprog = 0;
-      // TMW: need to use a mirror view here
       for (size_t macrogrp=0; macrogrp<groups.size(); macrogrp++) {
         for (size_t grp=0; grp<groups[macrogrp].size(); ++grp) {
           if (groups[macrogrp][grp]->active) {
             vector<size_t> data_seed = groups[macrogrp][grp]->data_seed;
             vector<size_t> data_seedindex = groups[macrogrp][grp]->data_seedindex;
             Kokkos::View<ScalarT**,AssemblyDevice> cell_data = groups[macrogrp][grp]->data;
+            auto host_cell_data = Kokkos::create_mirror_view(cell_data);
+            Kokkos::deep_copy(host_cell_data, cell_data);
             for (size_t e=0; e<groups[macrogrp][0]->numElem; ++e) {
               cseeds(eprog+e) = data_seedindex[e];
-              cdata(eprog+e) = cell_data(e,0);
+              cdata(eprog+e) = host_cell_data(e,0);
             }
           }
           eprog += groups[macrogrp][grp]->numElem;
@@ -1455,7 +1456,7 @@ void SubGridDtN2::writeSolution(const ScalarT & time, const string & append) {
           Kokkos::deep_copy(host_cfields, cfields);
           for (size_type p=0; p<host_cfields.extent(0); p++) {
             for (size_type r=0; r<host_cfields.extent(1); ++r) {
-              ecd(eprog,r) = cfields(p,r);
+              ecd(eprog,r) = host_cfields(p,r);
             }
             eprog++;
           }
@@ -1491,7 +1492,7 @@ void SubGridDtN2::writeSolution(const ScalarT & time, const string & append) {
         Kokkos::deep_copy(host_cfields, cfields);
         for (size_type p=0; p<host_cfields.extent(0); p++) {
           for (size_type r=0; r<host_cfields.extent(1); ++r) {
-            dq(eprog,r) = cfields(p,r);
+            dq(eprog,r) = host_cfields(p,r);
           }
           eprog++;
         }

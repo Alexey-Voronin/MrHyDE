@@ -180,7 +180,8 @@ void PostprocessManager<Node>::computeIntegratedQuantities(vector<vector_RCP> &c
           auto wts = assembler->wkset[globalBlock]->wts;
           // evaluate the integrand at integration points
           // auto integrand = functionManagers[globalBlock]->evaluate(integratedQuantities[iLocal][iIQ].name+" integrand","ip");
-          View_Sc2 integrand = assembler->evaluateFunction(globalBlock, integratedQuantities[iLocal][iIQ].name + " integrand", "ip");
+          // In place, as computeObjective reads it: evaluateFunction copies into a new View (on a GPU each allocation fences)
+          auto integrand = assembler->function_managers[globalBlock]->evaluate(integratedQuantities[iLocal][iIQ].name + " integrand", "ip");
           // expand this for integral integrands, etc.?
 
           parallel_reduce(RangePolicy<AssemblyExec>(0, wts.extent(0)), MRHYDE_LAMBDA(const int elem, ScalarT &update) {
@@ -224,7 +225,7 @@ void PostprocessManager<Node>::computeIntegratedQuantities(vector<vector_RCP> &c
             auto wts = assembler->wkset[globalBlock]->wts_side;
             // evaluate the integrand at integration points
             // auto integrand = functionManagers[globalBlock]->evaluate(integratedQuantities[iLocal][iIQ].name+" integrand","side ip");
-            View_Sc2 integrand = assembler->evaluateFunction(globalBlock, integratedQuantities[iLocal][iIQ].name + " integrand", "side ip");
+            auto integrand = assembler->function_managers[globalBlock]->evaluate(integratedQuantities[iLocal][iIQ].name + " integrand", "side ip");
             parallel_reduce(RangePolicy<AssemblyExec>(0, wts.extent(0)), MRHYDE_LAMBDA(const int elem, ScalarT &update) {
               for (size_t pt=0; pt<wts.extent(1); pt++) {
                 ScalarT Idx = wts(elem,pt)*integrand(elem,pt);

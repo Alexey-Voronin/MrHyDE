@@ -2521,6 +2521,24 @@ void PostprocessManager<Node>::report()
                             
                             size_t iblock = objectives[obj].block;
                             string sidename = objectives[obj].sideset;
+
+                            // ip, normals and wts live on the AssemblyDevice, so copy them to the host once
+                            size_t numbgrps = assembler->boundary_groups[iblock].size();
+                            vector<vector<View_Sc2::host_mirror_type> > ip_host(numbgrps), normals_host(numbgrps);
+                            vector<View_Sc2::host_mirror_type> wts_host(numbgrps);
+                            for (size_t grp=0; grp<numbgrps; ++grp) {
+                                if (assembler->boundary_groups[iblock][grp]->sidename == sidename) {
+                                    auto bgroup = assembler->boundary_groups[iblock][grp];
+                                    for (size_t d=0; d<bgroup->ip.size(); ++d) {
+                                        ip_host[grp].push_back(Kokkos::create_mirror_view_and_copy(HostMem(), bgroup->ip[d]));
+                                    }
+                                    for (size_t d=0; d<bgroup->normals.size(); ++d) {
+                                        normals_host[grp].push_back(Kokkos::create_mirror_view_and_copy(HostMem(), bgroup->normals[d]));
+                                    }
+                                    wts_host[grp] = Kokkos::create_mirror_view_and_copy(HostMem(), bgroup->wts);
+                                }
+                            }
+
                             int prog = 0; // increments sensors
                             for (size_t t=0; t<numfreq; ++t) {
                                 
@@ -2538,10 +2556,9 @@ void PostprocessManager<Node>::report()
                                         for (size_t grp=0; grp<assembler->boundary_groups[iblock].size(); ++grp) {
                                             
                                             if (assembler->boundary_groups[iblock][grp]->sidename == sidename) {
-                                                // These arrays live on the AssemblyDevice, which may not be the Host, i.e., will not run on GPU without data transfer
-                                                vector<View_Sc2> ip = assembler->boundary_groups[iblock][grp]->ip;
-                                                vector<View_Sc2> normals = assembler->boundary_groups[iblock][grp]->normals;
-                                                View_Sc2 wts = assembler->boundary_groups[iblock][grp]->wts;
+                                                const auto & ip = ip_host[grp];
+                                                const auto & normals = normals_host[grp];
+                                                const auto & wts = wts_host[grp];
                                                 
                                                 // Cartesian to spherical transform
                                                 vector<ScalarT> r_hat = {std::sin(THETA[nt])*std::cos(PHI[np]), std::sin(THETA[nt])*std::sin(PHI[np]), std::cos(THETA[nt])};
@@ -2770,6 +2787,7 @@ void PostprocessManager<Node>::report()
                     
                     if (fileoutput == "text" && objectives[obj].output_type != "integrated dft") {
                         
+                        auto spts = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), objectives[obj].sensor_points);
                         for (int field = 0; field < max_numfields; ++field) {
                             std::stringstream ss;
                             size_t blocknum = objectives[obj].block;
@@ -2801,7 +2819,6 @@ void PostprocessManager<Node>::report()
                                 respOUT << endl;
                             }
                             
-                            auto spts = objectives[obj].sensor_points;
                             for (size_t ss = 0; ss < objectives[obj].sensor_found.size(); ++ss) {
                                 Teuchos::Array<ScalarT> series_data(max_numtimes + dimension, 0.0);
                                 Teuchos::Array<ScalarT> gseries_data(max_numtimes + dimension, 0.0);
@@ -3502,9 +3519,9 @@ void PostprocessManager<Node>::writeQuadratureData() {
         string wtsfile = wtsfile_base + "." + blocknames[block] + ".dat";
         
         // All processors gather their own data
-        View_Sc2 qdata = assembler->getQuadratureData(blocknames[block]); // [pts wts]
+        auto qdata = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), assembler->getQuadratureData(blocknames[block])); // [pts wts]
         Teuchos::Array<ScalarT> data = Teuchos::Array<ScalarT>(qdata.extent(0), 0.0);
-        View_Sc2 qdata0;
+        decltype(qdata) qdata0;
         
         if (qdata.extent(0) > 0) { // Not all procs will own elements on this block
             // One by one they send to processor 0, which writes the file
@@ -3521,7 +3538,7 @@ void PostprocessManager<Node>::writeQuadratureData() {
                     }
                     if (Comm->getRank() == 0 && rank>0) {
                         Teuchos::receive(*Comm, rank, 1, &numdata0[0]);
-                        qdata0 = View_Sc2("Data on proc 0", numdata0[0], dimension+1);
+                        qdata0 = decltype(qdata)("Data on proc 0", numdata0[0], dimension+1);
                     }
                     
                     for (size_type k=0; k<qdata.extent(1); ++k) {
@@ -3589,9 +3606,9 @@ void PostprocessManager<Node>::writeBoundaryQuadratureData() {
             string nsfile = nsfile_ss.str();
             
             // All processors gather their own data
-            View_Sc2 qdata = assembler->getboundaryQuadratureData(blocknames[block], sideSets[side]); // [pts wts normals]
+            auto qdata = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), assembler->getboundaryQuadratureData(blocknames[block], sideSets[side])); // [pts wts normals]
             Teuchos::Array<ScalarT> data = Teuchos::Array<ScalarT>(qdata.extent(0), 0.0);
-            View_Sc2 qdata0;
+            decltype(qdata) qdata0;
             
             if (qdata.extent(0) > 0) { // Not all procs will own elements on this block
                 // One by one they send to processor 0, which writes the file
@@ -3608,7 +3625,7 @@ void PostprocessManager<Node>::writeBoundaryQuadratureData() {
                         }
                         if (Comm->getRank() == 0 && rank>0) {
                             Teuchos::receive(*Comm, rank, 1, &numdata0[0]);
-                            qdata0 = View_Sc2("Data on proc 0", numdata0[0], 2*dimension+1); // [pts wts normals]
+                            qdata0 = decltype(qdata)("Data on proc 0", numdata0[0], 2*dimension+1); // [pts wts normals]
                         }
                         
                         for (size_type k=0; k<qdata.extent(1); ++k) {

@@ -107,7 +107,7 @@ void PostprocessManager<Node>::writeSolution(vector<vector_RCP> &current_soln, c
             if (assembler->groups[block][0]->group_data->require_basis_at_nodes)
             {
               // The actual solution data (on device)
-              Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice> soln_dev = Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice>("solution", myElements.size(),
+              Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice> soln_dev("solution", myElements.size(),
                                                                                                            numNodesPerElem);
               // Solution data on host that will be written to the file
               auto soln_computed = Kokkos::create_mirror_view(soln_dev);
@@ -135,7 +135,7 @@ void PostprocessManager<Node>::writeSolution(vector<vector_RCP> &current_soln, c
             else
             {
               // The actual solution data (on device)
-              Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice> soln_dev = Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice>("solution", myElements.size(), numNodesPerElem);
+              Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice> soln_dev("solution", myElements.size(), numNodesPerElem);
 
               // Solution data on host that will be written to the file
               auto soln_computed = Kokkos::create_mirror_view(soln_dev);
@@ -313,7 +313,7 @@ void PostprocessManager<Node>::writeSolution(vector<vector_RCP> &current_soln, c
           {
 
             // The actual solution data (on device)
-            Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice> soln_dev = Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice>("solution", myElements.size(),
+            Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice> soln_dev("solution", myElements.size(),
                                                                                                          numNodesPerElem);
 
             // Solution data on host that will be written to the file
@@ -440,6 +440,9 @@ void PostprocessManager<Node>::writeSolution(vector<vector_RCP> &current_soln, c
         // Storage for field (on host)
         auto ecd = Kokkos::create_mirror_view(ecd_dev);
 
+        // Put back below: the record's objective reads the workset time after this output, the stage time without it
+        const ScalarT stage_time = assembler->wkset[block]->time;
+
         // Fill on device
         for (size_t grp = 0; grp < assembler->groups[block].size(); ++grp)
         {
@@ -461,6 +464,7 @@ void PostprocessManager<Node>::writeSolution(vector<vector_RCP> &current_soln, c
               ecd_dev(eID(elem),r) = cfields(elem,r);
             } });
         }
+        assembler->wkset[block]->setTime(stage_time);
 
         // Copy to host
         Kokkos::deep_copy(ecd, ecd_dev);
@@ -490,6 +494,9 @@ void PostprocessManager<Node>::writeSolution(vector<vector_RCP> &current_soln, c
         // Storage for field (on host)
         auto dq = Kokkos::create_mirror_view(dq_dev);
 
+        // Put back below, as for the extra cell fields
+        const ScalarT stage_time = assembler->wkset[block]->time;
+
         // Fill on device
         for (size_t grp = 0; grp < assembler->groups[block].size(); ++grp)
         {
@@ -511,6 +518,7 @@ void PostprocessManager<Node>::writeSolution(vector<vector_RCP> &current_soln, c
               dq_dev(eID(elem),r) = cfields(elem,r);
             } });
         }
+        assembler->wkset[block]->setTime(stage_time);
 
         // Copy to host
         Kokkos::deep_copy(dq, dq_dev);
@@ -550,12 +558,14 @@ void PostprocessManager<Node>::writeSolution(vector<vector_RCP> &current_soln, c
           // Copy element IDs to host
           auto host_eID = Kokkos::create_mirror_view(eID);
           Kokkos::deep_copy(host_eID, eID);
+          auto host_data = Kokkos::create_mirror_view(data);
+          Kokkos::deep_copy(host_data, data);
 
           for (size_type p = 0; p < host_eID.extent(0); p++)
           {
             if (data.extent(1) == 1)
             {
-              cdata(host_eID(p)) = data(p, 0);
+              cdata(host_eID(p)) = host_data(p, 0);
             }
             cseed(host_eID(p)) = data_seedindex[p];
           }
@@ -583,14 +593,18 @@ void PostprocessManager<Node>::writeSolution(vector<vector_RCP> &current_soln, c
           // Copy element IDs to host
           auto host_eID = Kokkos::create_mirror_view(eID);
           Kokkos::deep_copy(host_eID, eID);
+          auto host_data = Kokkos::create_mirror_view(data);
+          Kokkos::deep_copy(host_data, data);
+          auto host_wts = Kokkos::create_mirror_view(wts);
+          Kokkos::deep_copy(host_wts, wts);
           
           // Copy element IDs to host
           for (size_type elem=0; elem<wts.extent(0); elem++) {
             ScalarT elemvol = 0.0;
             ScalarT val = 0.0;
             for (size_type pt=0; pt<wts.extent(1); pt++) {
-              val += data(elem,pt)*wts(elem,pt);
-              elemvol += wts(elem,pt);
+              val += host_data(elem,pt)*host_wts(elem,pt);
+              elemvol += host_wts(elem,pt);
             }
             cdata(host_eID(elem)) = val/elemvol;
           }
@@ -833,7 +847,7 @@ void PostprocessManager<Node>::writeOptimizationSolution(const int &numEvaluatio
           int bnum = dp_usebasis[n];
           if (discParamTypes[bnum] == "HGRAD")
           {
-            Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice> soln_dev = Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice>("solution", myElements.size(), numNodesPerElem);
+            Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice> soln_dev("solution", myElements.size(), numNodesPerElem);
             auto soln_computed = Kokkos::create_mirror_view(soln_dev);
             for (size_t grp = 0; grp < assembler->groups[block].size(); ++grp)
             {
@@ -971,7 +985,7 @@ void PostprocessManager<Node>::writeOptimizationSolution(const std::string &file
           int bnum = dp_usebasis[n];
           if (discParamTypes[bnum] == "HGRAD")
           {
-            Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice> soln_dev = Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice>("solution", myElements.size(), numNodesPerElem);
+            Kokkos::View<ScalarT **, Kokkos::LayoutRight, AssemblyDevice> soln_dev("solution", myElements.size(), numNodesPerElem);
             auto soln_computed = Kokkos::create_mirror_view(soln_dev);
             for (size_t grp = 0; grp < assembler->groups[block].size(); ++grp)
             {

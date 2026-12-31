@@ -111,14 +111,10 @@ View_Sc2 MeshInterface::getElementCenters(DRV nodes, topo_RCP & reftopo) {
   
   typedef Intrepid2::CellTools<PHX::Device::execution_space> CellTools;
 
-  // Computed on the host and copied: Intrepid2's device version of this call faults on CUDA
-  Kokkos::DynRankView<double,HostDevice> tmp_refCenter("cell center", dimension);
-  Intrepid2::CellTools<HostDevice>::getReferenceCellCenter(tmp_refCenter, *reftopo);
   DRV refCenter("cell center", 1, dimension);
+  // Computed on the host and copied: Intrepid2's device version of this call faults on CUDA
   auto refCenter_host = Kokkos::create_mirror_view(refCenter);
-  for (int d=0; d<dimension; ++d) {
-    refCenter_host(0,d) = tmp_refCenter(d);
-  }
+  Intrepid2::CellTools<HostDevice>::getReferenceCellCenter(Kokkos::subview(refCenter_host, 0, Kokkos::ALL()), *reftopo);
   deep_copy(refCenter, refCenter_host);
   DRV tmp_centers("tmp physical cell centers", nodes.extent(0), 1, dimension);
   CellTools::mapToPhysicalFrame(tmp_centers, refCenter, nodes, *reftopo);
@@ -257,9 +253,9 @@ View_Sc2 MeshInterface::generateNewMicrostructure(int & randSeed) {
           for (int k=0; k<batch_size; k++) {
             ScalarT cmindist = 1.0e200;
             for (int j=0; j<prog; j++) {
-              ScalarT dx = cseeds(k,0)-seeds(j,0);
-              ScalarT dy = cseeds(k,1)-seeds(j,1);
-              ScalarT dz = cseeds(k,2)-seeds(j,2);
+              ScalarT dx = cseeds(k,0)-seeds_host(j,0);
+              ScalarT dy = cseeds(k,1)-seeds_host(j,1);
+              ScalarT dz = cseeds(k,2)-seeds_host(j,2);
               ScalarT cval = xwt*dx*dx + ywt*dy*dy + zwt*dz*dz;
               if (cval < cmindist) {
                 cmindist = cval;

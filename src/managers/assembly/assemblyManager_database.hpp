@@ -900,7 +900,7 @@ void AssemblyManager<Node>::buildVolumetricDatabase(const size_t & block, vector
   groupData[block]->database_basis_grad = tbasis_grad;
   groupData[block]->database_basis_div = tbasis_div;
   groupData[block]->database_basis_curl = tbasis_curl;
-  if (!Kokkos::SpaceAccessibility<Kokkos::HostSpace,AssemblyMem>::accessible) {
+  if constexpr (!on_host<AssemblyMem>) {
     this->buildTensorResidualData(block, database_ids);
   }
   
@@ -1615,9 +1615,11 @@ void AssemblyManager<Node>::writeVolumetricData(const size_t & block, vector<vec
     
     DRV fro("fro norm of J", groups[block][grp]->numElem);
     disc->getFrobenius(groupData[block], jacobian, fro);
+    auto measure_host = Kokkos::create_mirror_view_and_copy(HostMem(), measure);
+    auto jacobian_host = Kokkos::create_mirror_view_and_copy(HostMem(), jacobian);
     vector<ScalarT> currmeas;
     for (size_type e=0; e<measure.extent(0); ++e) {
-      currmeas.push_back(measure(e));
+      currmeas.push_back(measure_host(e));
       //currmeas.push_back(jacobian(e,0,0,0));
     }
     all_meas.push_back(currmeas);
@@ -1629,7 +1631,7 @@ void AssemblyManager<Node>::writeVolumetricData(const size_t & block, vector<vec
       for (size_type d1=0; d1<jacobian.extent(2); ++d1) {
         for (size_type d2=0; d2<jacobian.extent(3); ++d2) {
           for (size_type pt=0; pt<jacobian.extent(1); ++pt) {
-            ScalarT cval = jacobian(e,pt,d1,d2) - jacobian(e,pt,d2,d1);
+            ScalarT cval = jacobian_host(e,pt,d1,d2) - jacobian_host(e,pt,d2,d1);
             val += cval*cval;
           }
         }
@@ -1811,7 +1813,6 @@ void AssemblyManager<Node>::buildTensorResidualData(const size_t & block, Kokkos
   auto probe = [&](const int b, const int n) {
     DRV in("orientation probe", nk, n, n, 3), out("oriented probe", nk, n, n, 3);
     auto in_h = Kokkos::create_mirror_view(in);
-    Kokkos::deep_copy(in_h, 0.0);
     for (size_t k=0; k<nk; ++k) {
       for (int j=0; j<n; ++j) {
         in_h(k,j,j,0) = 1.0;
