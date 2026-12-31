@@ -100,7 +100,8 @@ template<class EvalT>
 LO Vista<EvalT>::extent(int dimension){
   LO ext = 0;
   if (is_view_) {
-    ext = viewdata_.extent(dimension);
+    // viewdata_ of a non-AD view is a conversion buffer sized at setup
+    ext = is_AD_ ? viewdata_.extent(dimension) : viewdata_Sc_.extent(dimension);
   }
   else {
     if (dimension == 0) {

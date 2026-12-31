@@ -71,8 +71,10 @@ View_Sc2 AssemblyManager<Node>::evaluateFunction(const int & block, const string
 
   View_Sc2 outdata("data from function evaluation", num_elem, num_pts);
 
+  // A function that is one workset field, such as x, returns that field, which holds only the current group's elements
+  size_type num_copy = data.isView() ? std::min(num_elem, static_cast<size_type>(data.extent(0))) : num_elem;
   parallel_for("assembly eval func",
-                 RangePolicy<LA_exec>(0,num_elem),
+                 RangePolicy<LA_exec>(0,num_copy),
                  MRHYDE_LAMBDA (const int elem ) {
     for (size_type pt=0; pt<num_pts; ++pt) {
       outdata(elem,pt) = data(elem,pt);
