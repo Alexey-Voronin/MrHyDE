@@ -32,7 +32,12 @@ through 'Solver: Trajectory checkpointing' with 'apply to: gradient' and 'hessia
      under the older spelling, which checkpoints both kinds;
   5. 'disk directory' stops the run, since E and B are two physics sets;
   6. with 'exact B update', the Chebyshev mass inverse and 'type: auto' the run finishes,
-     and each reverse sweep re-solves what its forward sweep predicted (its check lines are not compared).
+     and each reverse sweep re-solves what its forward sweep predicted (its check lines are not compared);
+  7. 'host memory: true' keeps the disk slots of both sets in pinned host memory: with 'type: disk'
+     every state and no step is re-solved, and with 'type: two-level' (2 checkpoints) each reverse
+     sweep re-solves what its forward sweep predicted; both print the stored run's check lines;
+  8. 'hpc_revolve' is 'hpc' with 3 Revolve checkpoints: its check lines are those of 'hpc', where auto
+     keeps every state, and each reverse sweep re-solves 41 steps.
 The longer version (100 steps, with the finite-difference Hessian-vector table) is in
 sandbox/testCases/optimization_checks/maxwell/explicit_split_checkpointed. '''
 
@@ -62,15 +67,17 @@ print('%s  stored: exit %d, %d check lines, %d src_gate check lines' % ('pass' i
 if not ok:
   status += 1
 
-def checkpointed(name, kinds, mode, checkpoints, resolves):
+# 'reference' replaces the stored run's check lines; 'resolves' None asks only for the prediction
+def checkpointed(name, kinds, mode, checkpoints, resolves, reference=None):
+  want = ref if reference is None else reference
   rc, text = run(name)
   msgs = []
   if rc != 0:
     msgs.append('exit %d' % rc)
   chk = [l for l in text.splitlines() if CHECK.search(l)]
-  if chk != ref:
-    ndiff = sum(1 for a, b in zip(chk, ref) if a != b) + abs(len(chk) - len(ref))
-    msgs.append('%d of %d check lines differ from stored' % (ndiff, len(ref)))
+  if chk != want:
+    ndiff = sum(1 for a, b in zip(chk, want) if a != b) + abs(len(chk) - len(want))
+    msgs.append('%d of %d check lines differ from %s' % (ndiff, len(want), 'stored' if reference is None else 'the reference'))
   sweeps = trajectory_sweeps(text.splitlines())
   got = sorted(set(s['kind'] for ch, s in sweeps))
   if got != sorted(kinds):
@@ -79,8 +86,8 @@ def checkpointed(name, kinds, mode, checkpoints, resolves):
     if s['steps'] != STEPS or s['mode'] != mode or s['stored'] != 0 or checkpoints not in (None, s['checkpoints']):
       msgs.append('%s sweep: steps %d, mode %s, checkpoints %d, stored %d'
                   % (s['kind'], s['steps'], s['mode'], s['checkpoints'], s['stored']))
-    if ch is None or not (s['resolves'] == s['predicted'] == ch['predicted'] == resolves):
-      msgs.append('%s sweep: re-solves %d, predicted %d, expected %d' % (s['kind'], s['resolves'], s['predicted'], resolves))
+    if ch is None or not (s['resolves'] == s['predicted'] == ch['predicted'] and resolves in (None, s['resolves'])):
+      msgs.append('%s sweep: re-solves %d, predicted %d, expected %s' % (s['kind'], s['resolves'], s['predicted'], resolves))
   print('%s  %s: %d check lines, %d reverse sweeps (%s)' % ('pass' if not msgs else 'FAIL', name, len(chk), len(sweeps),
         ', '.join(sorted(set('%s re-solves %d' % (s['kind'], s['resolves']) for ch, s in sweeps)))))
   for m in msgs:
@@ -103,6 +110,11 @@ ok = rc == 0 and len(sweeps) > 0 and all(ch is not None and s['resolves'] == s['
 print('%s  hpc: exit %d, %d reverse sweeps, re-solves equal to the prediction' % ('pass' if ok else 'FAIL', rc, len(sweeps)))
 if not ok:
   status += 1
+hpc_ref = [l for l in text.splitlines() if CHECK.search(l)]
+status += checkpointed('hpc_revolve', ['state', 'tangent'], 'revolve', 3, REVOLVE_MIN[3], hpc_ref)
+
+status += checkpointed('host', ['state', 'tangent'], 'disk', None, 0)
+status += checkpointed('host_two_level', ['state', 'tangent'], 'two-level', 2, None)
 
 def field_files(prefix):
   return sorted(glob.glob(prefix + '.field.*.mm'), key=lambda f: int(f.split('.')[-2]))

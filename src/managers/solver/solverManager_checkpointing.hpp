@@ -47,12 +47,14 @@ void SolverManager<Node>::parseTrajectoryCheckpointing() {
   if (solver_pl.isSublist("Trajectory checkpointing")) {
     const Teuchos::ParameterList & pl = solver_pl.sublist("Trajectory checkpointing");
     const vector<string> keys = {"type", "number of checkpoints", "memory budget per rank", "memory fraction",
-                                 "disk directory", "disk budget per rank", "apply to", "report"};
+                                 "device memory fraction", "disk directory", "host memory", "disk budget per rank",
+                                 "apply to", "report"};
     for (auto it = pl.begin(); it != pl.end(); ++it) {
       const string & key = pl.name(it);
       TEUCHOS_TEST_FOR_EXCEPTION(std::find(keys.begin(), keys.end(), key) == keys.end(), std::runtime_error,
         where + "unknown key '" + key + "'; the keys are 'type', 'number of checkpoints', 'memory budget per rank',"
-        " 'memory fraction', 'disk directory', 'disk budget per rank', 'apply to' and 'report'.");
+        " 'memory fraction', 'device memory fraction', 'disk directory', 'host memory', 'disk budget per rank',"
+        " 'apply to' and 'report'.");
     }
     auto number = [&](const string & key) {
       TEUCHOS_TEST_FOR_EXCEPTION(!pl.isType<int>(key) && !pl.isType<double>(key), std::runtime_error,
@@ -104,11 +106,23 @@ void SolverManager<Node>::parseTrajectoryCheckpointing() {
       TEUCHOS_TEST_FOR_EXCEPTION(!(ts.memory_fraction > 0.0 && ts.memory_fraction <= 1.0), std::runtime_error,
         where + "'memory fraction' must be in (0, 1], not " + std::to_string(ts.memory_fraction) + ".");
     }
+    if (pl.isParameter("device memory fraction")) {
+      ts.device_fraction = number("device memory fraction");
+      TEUCHOS_TEST_FOR_EXCEPTION(!(ts.device_fraction > 0.0 && ts.device_fraction <= 1.0), std::runtime_error,
+        where + "'device memory fraction' must be in (0, 1], not " + std::to_string(ts.device_fraction) + ".");
+    }
     if (pl.isParameter("disk directory")) {
       TEUCHOS_TEST_FOR_EXCEPTION(!pl.isType<string>("disk directory") || pl.get<string>("disk directory").empty(),
         std::runtime_error, where + "'disk directory' must be a nonempty path.");
       ts.disk_directory = pl.get<string>("disk directory");
     }
+    if (pl.isParameter("host memory")) {
+      TEUCHOS_TEST_FOR_EXCEPTION(!pl.isType<bool>("host memory"), std::runtime_error,
+        where + "'host memory' must be true or false.");
+      ts.host_memory = pl.get<bool>("host memory");
+    }
+    TEUCHOS_TEST_FOR_EXCEPTION(ts.host_memory && !ts.disk_directory.empty(), std::runtime_error,
+      where + "'host memory: true' and 'disk directory' both say where the disk slots go; set one.");
     if (pl.isParameter("disk budget per rank")) {
       ts.disk_budget_mb = number("disk budget per rank");
       TEUCHOS_TEST_FOR_EXCEPTION(!(ts.disk_budget_mb >= 0.0) || !std::isfinite(ts.disk_budget_mb), std::runtime_error,
@@ -126,8 +140,8 @@ void SolverManager<Node>::parseTrajectoryCheckpointing() {
       ts.report = pl.get<bool>("report");
     }
     TEUCHOS_TEST_FOR_EXCEPTION((ts.type == CheckpointType::Disk || ts.type == CheckpointType::TwoLevel)
-                               && ts.disk_directory.empty(), std::runtime_error,
-      where + "type " + checkpointTypeName(ts.type) + " needs 'disk directory'.");
+                               && ts.disk_directory.empty() && !ts.host_memory, std::runtime_error,
+      where + "type " + checkpointTypeName(ts.type) + " needs 'disk directory' or 'host memory: true'.");
   }
   else if (older) {
     ts.type = CheckpointType::Revolve;

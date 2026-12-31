@@ -13,7 +13,8 @@ from parse_log import trajectory_sweeps, trajectory_choices
 desc = ''' Trajectory checkpointing against the stored trajectory on a small 1D
 Maxwell control problem (E-B order 1, DIRK-1,2, dynamic HCURL control, 2 ranks),
 for each storage the chooser can pick: RAM Revolve, disk, two-level and auto.
-With direct solves the gradient files must match the stored run bitwise, every
+With direct solves the gradient files must match the stored run bitwise (to 1e-12 on a
+GPU build, with MRHYDE_TEST_GPU=1), every
 reverse sweep must re-solve what the decision of its own forward sweep predicted,
 no state of a checkpointed kind may be left in SolutionStorage, and the disk
 directory must be empty after each run. With GMRES the gradient must match to 1e-10.
@@ -110,8 +111,21 @@ def field_files(prefix):
 def numbers(path):
   return [float(v) for v in open(path).read().split('\n', 2)[2].split()]
 
+# A GPU sums some products in a different order in every run, so there the gradient files agree to round-off, not bitwise
+GPU_RTOL = 1.0e-12 if os.environ.get('MRHYDE_TEST_GPU') == '1' else None
+
 def bitwise(name, prefix, reference):
   got = field_files(prefix)
+  if GPU_RTOL is not None:
+    # a NaN compares false, so it fails the gate
+    ok, worst = len(got) == len(reference) and len(got) > 0, 0.0
+    for fa, fb in zip(reference, got):
+      x, y = numbers(fa), numbers(fb)
+      scale = max([abs(v) for v in x] + [0.0]) or 1.0
+      d = [abs(u - v) / scale for u, v in zip(x, y)]
+      ok = ok and len(x) == len(y) and all(e <= GPU_RTOL for e in d)
+      worst = max([worst] + [e for e in d if e == e])
+    return report(ok, '%s: %d gradient slabs within %.0e of stored (GPU), max %.2e' % (name, len(got), GPU_RTOL, worst))
   same = len(got) == len(reference) and all(open(a, 'rb').read() == open(b, 'rb').read()
                                             for a, b in zip(reference, got))
   return report(same, '%s: %d gradient slabs bitwise equal to stored' % (name, len(got)))
@@ -189,8 +203,11 @@ node_share = disk_choice.get('headroom', 0) / 0.45
 # Near the geometric middle of the Revolve range (one checkpoint to store-all), so the memory available
 # would have to change about fivefold between the two runs to move the choice out of it.
 mid = 2 * S + 2 * O + (N_LONG // 6) * S
-lines = run(grad_deck('long_auto_tight', [('type', 'auto'), ('memory fraction', '%.9e' % (mid / (0.9 * node_share)))],
-                      long_edits), 'mrhyde_grad_long_auto_tight.log')
+budget = ('memory fraction', '%.9e' % (mid / (0.9 * node_share)))
+# Where the GPU bounded the disk run, its headroom was 0.9 x 'device memory fraction' (0.8) of the free GPU memory per rank
+if 'the GPU' in (disk_choice.get('bound') or ''):
+  budget = ('device memory fraction', '%.9e' % (0.8 * mid / disk_choice.get('headroom', 1)))
+lines = run(grad_deck('long_auto_tight', [('type', 'auto'), budget], long_edits), 'mrhyde_grad_long_auto_tight.log')
 status += bitwise('auto, tight budget', 'grad_long_auto_tight', long_ref)
 choice = first_choice(lines)
 status += report(choice.get('mode') == 'revolve' and 1 <= choice.get('checkpoints', 0) < N_LONG - 1,

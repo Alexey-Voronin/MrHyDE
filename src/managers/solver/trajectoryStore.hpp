@@ -21,6 +21,12 @@
 #include <memory>
 #include <type_traits>
 
+#if defined(KOKKOS_ENABLE_CUDA)
+#include <cuda_runtime_api.h>
+#elif defined(KOKKOS_ENABLE_HIP)
+#include <hip/hip_runtime_api.h>
+#endif
+
 namespace MrHyDE {
 
   // 'Solver: Trajectory checkpointing' as parsed; both kinds share it.
@@ -29,7 +35,9 @@ namespace MrHyDE {
     long long num_checkpoints = 0;      // 0 = auto
     double memory_budget_mb = 0.0;      // 0 = use memory_fraction
     double memory_fraction = 0.5;
+    double device_fraction = 0.8;       // share of a GPU's free memory, with what the store holds, that device slots may take
     string disk_directory;              // empty = no disk
+    bool host_memory = false;           // disk slots in pinned host memory instead of a file
     double disk_budget_mb = 0.0;        // 0 = no limit
     bool report = false;
     string run_id;                      // file name prefix, the same on every rank
@@ -44,6 +52,11 @@ namespace MrHyDE {
     typedef Tpetra::Map<LO,GO,Node> LA_Map;
     typedef Tpetra::Import<LO,GO,Node> LA_Import;
     typedef std::chrono::steady_clock Clock;
+    typedef typename Node::execution_space exec_space;
+    typedef typename Node::device_type device_type;
+    typedef Kokkos::View<ScalarT*,Kokkos::SharedHostPinnedSpace> HostSlot;
+    // the vectors live in GPU memory (device or unified), not in host memory
+    static constexpr bool device_build_ = !std::is_same<typename Node::memory_space, Kokkos::HostSpace>::value;
 
   public:
 
@@ -68,16 +81,18 @@ namespace MrHyDE {
         distinct_maps_[set] = owned_maps_[set].get() != overlapped_maps_[set].get();
         if (distinct_maps_[set]) {
           const size_t n = owned_maps_[set]->getLocalNumElements();
-          owned_rows_[set].resize(n, 0);
+          owned_rows_[set] = Kokkos::View<LO*,device_type>("trajectory owned rows", n);
+          auto rows = Kokkos::create_mirror_view(owned_rows_[set]);
           for (size_t i=0; i<n; ++i) {
             const LO row = overlapped_maps_[set]->getLocalElement(owned_maps_[set]->getGlobalElement(static_cast<LO>(i)));
             if (row == Teuchos::OrdinalTraits<LO>::invalid()) {
               rows_found_ = false;
             }
             else {
-              owned_rows_[set][i] = row;
+              rows(i) = row;
             }
           }
+          Kokkos::deep_copy(owned_rows_[set], rows);
         }
       }
     }
@@ -122,12 +137,13 @@ namespace MrHyDE {
         over_len += overlapped_maps_[set]->getLocalNumElements()*num_vectors_[set];
         owned_len += owned_maps_[set]->getLocalNumElements()*num_vectors_[set];
       }
-      const bool have_disk = !settings_.disk_directory.empty();
+      const bool have_disk = !settings_.disk_directory.empty() || settings_.host_memory;
 
-      // one stored state, the RAM besides the checkpoints (two buffers, two work vectors, the disk staging vector)
-      // and one overlapped state, each on the largest rank
+      // one stored state, the RAM besides the checkpoints (two buffers, two work vectors, the disk staging vector
+      // and the file's host copy) and one overlapped state, each on the largest rank
       std::uint64_t local[3] = {store_len*width, 0, over_len*width};
-      local[1] = 2*local[0] + 2*local[2] + ((owned && have_disk) ? local[0] : 0);
+      local[1] = 2*local[0] + 2*local[2] + ((owned && have_disk) ? local[0] : 0)
+                 + (settings_.disk_directory.empty() ? 0 : local[0]);
       std::uint64_t sizes[3] = {0, 0, 0};
       Teuchos::reduceAll(*comm_, Teuchos::REDUCE_MAX, 3, local, sizes);
       std::uint64_t mine[2] = {owned_len*width, local[2]}, totals[2] = {0, 0};
@@ -135,18 +151,46 @@ namespace MrHyDE {
 
       const RankMemoryBudget budget = rankMemoryBudget(*(comm_->getRawMpiComm()), settings_.memory_budget_mb,
                                                        settings_.memory_fraction);
+      // Device slots never write their host mirrors, so on a GPU build only host slots count as held host memory
+      const std::uint64_t host_held = this->hostSlotBytes() + (device_build_ ? 0 : held);
       // A deck budget includes what the rank holds. Available node memory excludes what the store holds, so the
       // fraction applies to that too; adding it back whole would let the store grow at every sweep.
       long long room = budget.from_deck ? static_cast<long long>(budget.bytes) - static_cast<long long>(budget.resident)
-                                          + static_cast<long long>(held)
+                                          + static_cast<long long>(host_held)
                                         : static_cast<long long>(budget.bytes)
-                                          + static_cast<long long>(settings_.memory_fraction*static_cast<double>(held));
-      long long min_room = 0;
-      Teuchos::reduceAll(*comm_, Teuchos::REDUCE_MIN, 1, &room, &min_room);
+                                          + static_cast<long long>(settings_.memory_fraction*static_cast<double>(host_held));
+      // RAM slots, then the slots of host memory
+      long long rooms[2] = {room, settings_.host_memory ? room : 0};
+      // On a CPU build RAM slots and host slots share host memory, so a type that can use both gives each half
+      if (settings_.host_memory && !device_build_ && settings_.type != CheckpointType::Revolve
+          && settings_.type != CheckpointType::None) {
+        rooms[0] = room/2;
+        rooms[1] = room/2;
+      }
+      // Slots are device vectors on a GPU build, so their share of the GPU's free memory bounds them as well
+      if (device_build_ && ranks_on_gpu_ == 0) {
+        ranks_on_gpu_ = ranksOnGpu(*(comm_->getRawMpiComm()));
+      }
+      std::uint64_t dev_free = 0, dev_total = 0;
+      const bool device_slots = deviceMemory(dev_free, dev_total);
+      if (device_slots) {
+        rooms[0] = std::min(rooms[0], static_cast<long long>(settings_.device_fraction
+                                        *(static_cast<double>(dev_free)/ranks_on_gpu_ + static_cast<double>(held))));
+      }
+      long long min_rooms[2] = {0, 0};
+      Teuchos::reduceAll(*comm_, Teuchos::REDUCE_MIN, 2, rooms, min_rooms);
+      const long long min_room = min_rooms[0];
       // a tenth stays free for what grows later, such as Krylov bases and optimizer vectors
       const long long headroom = (min_room > 0) ? min_room - min_room/10 : min_room;
+      const long long host_headroom = (min_rooms[1] > 0) ? min_rooms[1] - min_rooms[1]/10 : 0;
 
       double times[3] = {forward_seconds_, 0.0, 0.0};
+      if (settings_.host_memory && host_writes_ > 0) {
+        times[1] = host_write_seconds_/host_writes_;
+      }
+      if (settings_.host_memory && host_reads_ > 0) {
+        times[2] = host_read_seconds_/host_reads_;
+      }
       if (file_ && file_->bytesWritten() > 0) {
         times[1] = file_->secondsWritten()/(static_cast<double>(file_->bytesWritten())/this->fileSlotBytes());
       }
@@ -167,6 +211,11 @@ namespace MrHyDE {
         in.store_extra_bytes = sizes[1];
         in.have_disk = have_disk;
         in.disk_bytes = static_cast<std::uint64_t>(settings_.disk_budget_mb*1048576.0);
+        // 0 would read as an unlimited disk, so no host room is one byte
+        if (settings_.host_memory) {
+          const std::uint64_t host = static_cast<std::uint64_t>(std::max(1LL, host_headroom));
+          in.disk_bytes = (in.disk_bytes > 0) ? std::min(in.disk_bytes, host) : host;
+        }
         in.forward_seconds = slowest[0];
         in.write_seconds = slowest[1];
         in.read_seconds = slowest[2];
@@ -197,13 +246,18 @@ namespace MrHyDE {
 
       if (traj_.is_null() || owned != owned_) {
         traj_ = Teuchos::null;
-        staging_ = Teuchos::null;
+        staging_.clear();
         given_.clear();
         owned_ = owned;
         this->makeTrajectory();
       }
       if (D > 0 && num_steps >= 2) {
         this->openFile(std::min(D, num_steps), store_len);
+      }
+      // a decision without disk slots frees the host slots
+      else if (!host_slots_.empty()) {
+        host_slots_.clear();
+        host_slot_length_ = 0;
       }
       traj_->begin(num_steps, c, D);
       // slots the trajectory dropped for a smaller checkpoint count go back to the pool, or are freed without one
@@ -225,7 +279,11 @@ namespace MrHyDE {
                                : " overlapped (an import of the owned rows differs from the overlapped state)";
         cout << decision_.text << "; kind " << kind_ << ", state bytes " << sizes[0] << storage << ", all ranks "
              << totals[0] << " owned and " << totals[1] << " overlapped, RAM headroom " << headroom
-             << " bytes, budget bound by " << memorySourceName(budget.bound) << endl;
+             << " bytes, budget bound by " << memorySourceName(budget.bound)
+             << (device_slots ? " and the GPU, free " + std::to_string(dev_free) + " of " + std::to_string(dev_total)
+                                + " bytes on rank 0" : string())
+             << (settings_.host_memory ? ", disk slots in pinned host memory, headroom " + std::to_string(host_headroom)
+                                         + " bytes" : string()) << endl;
       }
     }
 
@@ -239,6 +297,10 @@ namespace MrHyDE {
         forward_seconds_ = std::max(0.0, sweep - record_seconds_)/k;
       }
       traj_->record(k, u, t, dt);
+      // Updates add imported increments, so ghosts that match their owners at begin still match; the last step checks it once
+      if (owned_ && k == traj_->numSteps() && k > 0) {
+        this->requireOwnedImport(u, "an owned slot (checked on the last step of each forward sweep)");
+      }
       const Clock::time_point end = Clock::now();
       if (k == 0) {
         sweep_start_ = end;
@@ -285,7 +347,7 @@ namespace MrHyDE {
       const std::uint64_t held = this->heldBytes();
       std::uint64_t pooled = 0;
       traj_ = Teuchos::null;
-      staging_ = Teuchos::null;
+      staging_.clear();
       for (const State & u : given_) {
         if (!pool_.is_null() && unused(u)) {
           pool_->push_back(u);
@@ -293,11 +355,61 @@ namespace MrHyDE {
         }
       }
       given_.clear();
+      // the other kind's sweeps may need the pinned memory of these host slots
+      host_slots_.clear();
+      host_slot_length_ = 0;
       if (settings_.report && comm_->getRank() == 0) {
         cout << "**** Trajectory checkpointing release: kind " << kind_ << ", "
              << (pool_.is_null() ? std::to_string(held) + " bytes freed"
                                  : std::to_string(pooled) + " bytes returned to the slot pool") << " on rank 0" << endl;
       }
+    }
+
+    // Public because nvcc rejects a device lambda inside a private member function
+    void gather(const size_t set, const vector_RCP & owned, const vector_RCP & overlapped) const {
+      auto src = overlapped->getLocalViewDevice(Tpetra::Access::ReadOnly);
+      auto dst = owned->getLocalViewDevice(Tpetra::Access::ReadWrite);
+      auto rows = owned_rows_[set];
+      const bool found = rows_found_;
+      const size_t cols = dst.extent(1);
+      Kokkos::parallel_for("trajectory owned gather", Kokkos::RangePolicy<exec_space>(0, rows.extent(0)),
+                           MRHYDE_LAMBDA (const size_t i) {
+        for (size_t j=0; j<cols; ++j) {
+          dst(i,j) = found ? src(rows(i),j) : 0.0;
+        }
+      });
+    }
+
+    // Collective: true on every rank only if importing the owned rows reproduces u bitwise for every set on every rank.
+    bool ownedImportIsExact(const State & u) const {
+      int same = rows_found_ ? 1 : 0;
+      for (size_t set=0; set<u.size(); ++set) {
+        if (!distinct_maps_[set]) {
+          continue;
+        }
+        vector_RCP owned = Teuchos::rcp(new LA_MultiVector(owned_maps_[set], u[set]->getNumVectors()));
+        vector_RCP back = Teuchos::rcp(new LA_MultiVector(overlapped_maps_[set], u[set]->getNumVectors()));
+        this->gather(set, owned, u[set]);
+        back->doImport(*owned, *importers_[set], Tpetra::REPLACE);
+        if (same) {
+          auto a = u[set]->getLocalViewDevice(Tpetra::Access::ReadOnly);
+          auto b = back->getLocalViewDevice(Tpetra::Access::ReadOnly);
+          const size_t cols = a.extent(1);
+          typedef typename std::conditional<sizeof(ScalarT) == 8, std::uint64_t, std::uint32_t>::type Bits;
+          size_t differ = 0;
+          // Bit patterns: -0.0 and 0.0 differ, a NaN equals its copy
+          Kokkos::parallel_reduce("trajectory owned import check", Kokkos::RangePolicy<exec_space>(0, a.extent(0)),
+                                  MRHYDE_LAMBDA (const size_t i, size_t & d) {
+            for (size_t j=0; j<cols; ++j) {
+              d += (Kokkos::bit_cast<Bits>(a(i,j)) != Kokkos::bit_cast<Bits>(b(i,j))) ? 1 : 0;
+            }
+          }, differ);
+          same = (differ == 0) ? 1 : 0;
+        }
+      }
+      int all = 0;
+      Teuchos::reduceAll(*comm_, Teuchos::REDUCE_MIN, 1, &same, &all);
+      return all == 1;
     }
 
   private:
@@ -306,10 +418,7 @@ namespace MrHyDE {
       const bool owned = owned_;
       auto make = [this, owned]() { return this->take(owned ? owned_maps_ : overlapped_maps_); };
       auto make_work = [this]() { return this->take(overlapped_maps_); };
-      auto copy = [this, owned](State & dst, const State & src) {
-        if (owned && this->onMaps(dst, owned_maps_) && this->onMaps(src, overlapped_maps_)) {
-          this->requireOwnedImport(src, "a RAM checkpoint");
-        }
+      auto copy = [this](State & dst, const State & src) {
         for (size_t set=0; set<dst.size(); ++set) {
           this->transfer(set, dst[set], src[set]);
         }
@@ -359,19 +468,53 @@ namespace MrHyDE {
       return len*sizeof(ScalarT);
     }
 
-    bool isOwned(const size_t set, const vector_RCP & v) const {
-      return distinct_maps_[set] && v->getMap().get() == owned_maps_[set].get();
+    // Free and total memory of this rank's GPU; false when the vectors live in host memory
+    static bool deviceMemory(std::uint64_t & free_bytes, std::uint64_t & total_bytes) {
+      size_t f = 0, t = 0;
+#if defined(KOKKOS_ENABLE_CUDA)
+      const bool ok = device_build_ && cudaMemGetInfo(&f, &t) == cudaSuccess;
+#elif defined(KOKKOS_ENABLE_HIP)
+      const bool ok = device_build_ && hipMemGetInfo(&f, &t) == hipSuccess;
+#else
+      const bool ok = false;
+#endif
+      free_bytes = f;
+      total_bytes = t;
+      return ok;
     }
 
-    void gather(const size_t set, const vector_RCP & owned, const vector_RCP & overlapped) const {
-      auto src = overlapped->getLocalViewHost(Tpetra::Access::ReadOnly);
-      auto dst = owned->getLocalViewHost(Tpetra::Access::OverwriteAll);
-      const std::vector<LO> & rows = owned_rows_[set];
-      for (size_t j=0; j<dst.extent(1); ++j) {
-        for (size_t i=0; i<rows.size(); ++i) {
-          dst(i,j) = rows_found_ ? src(rows[i],j) : 0.0;
-        }
+    // Ranks of this node on this rank's GPU, matched by PCI bus id since a rank may see its GPU as device 0. Collective.
+    static int ranksOnGpu(MPI_Comm comm) {
+      char bus[32] = {0};
+#if defined(KOKKOS_ENABLE_CUDA)
+      int dev = 0;
+      if (cudaGetDevice(&dev) != cudaSuccess || cudaDeviceGetPCIBusId(bus, sizeof(bus), dev) != cudaSuccess) {
+        bus[0] = '\0';
       }
+#elif defined(KOKKOS_ENABLE_HIP)
+      int dev = 0;
+      if (hipGetDevice(&dev) != hipSuccess || hipDeviceGetPCIBusId(bus, sizeof(bus), dev) != hipSuccess) {
+        bus[0] = '\0';
+      }
+#endif
+      bus[sizeof(bus) - 1] = '\0';
+      int rank = 0, size = 1;
+      MPI_Comm_rank(comm, &rank);
+      MPI_Comm node;
+      MPI_Comm_split_type(comm, MPI_COMM_TYPE_SHARED, rank, MPI_INFO_NULL, &node);
+      MPI_Comm_size(node, &size);
+      std::vector<char> all(sizeof(bus)*static_cast<size_t>(size));
+      MPI_Allgather(bus, sizeof(bus), MPI_CHAR, all.data(), sizeof(bus), MPI_CHAR, node);
+      MPI_Comm_free(&node);
+      int same = 0;
+      for (int r=0; r<size; ++r) {
+        same += (std::strncmp(bus, &all[sizeof(bus)*static_cast<size_t>(r)], sizeof(bus)) == 0) ? 1 : 0;
+      }
+      return std::max(1, same);
+    }
+
+    bool isOwned(const size_t set, const vector_RCP & v) const {
+      return distinct_maps_[set] && v->getMap().get() == owned_maps_[set].get();
     }
 
     // A checkpoint keeps the owned rows and the overlapped state comes back by import. Collective.
@@ -386,30 +529,6 @@ namespace MrHyDE {
       else {
         dst->doImport(*src, *importers_[set], Tpetra::REPLACE);
       }
-    }
-
-    // Collective: true on every rank only if importing the owned rows reproduces u bitwise for every set on every rank.
-    bool ownedImportIsExact(const State & u) const {
-      int same = rows_found_ ? 1 : 0;
-      for (size_t set=0; set<u.size(); ++set) {
-        if (!distinct_maps_[set]) {
-          continue;
-        }
-        vector_RCP owned = Teuchos::rcp(new LA_MultiVector(owned_maps_[set], u[set]->getNumVectors()));
-        vector_RCP back = Teuchos::rcp(new LA_MultiVector(overlapped_maps_[set], u[set]->getNumVectors()));
-        this->gather(set, owned, u[set]);
-        back->doImport(*owned, *importers_[set], Tpetra::REPLACE);
-        auto a = u[set]->getLocalViewHost(Tpetra::Access::ReadOnly);
-        auto b = back->getLocalViewHost(Tpetra::Access::ReadOnly);
-        for (size_t j=0; same && j<a.extent(1); ++j) {
-          for (size_t i=0; same && i<a.extent(0); ++i) {
-            same = (std::memcmp(&a(i,j), &b(i,j), sizeof(ScalarT)) == 0) ? 1 : 0;
-          }
-        }
-      }
-      int all = 0;
-      Teuchos::reduceAll(*comm_, Teuchos::REDUCE_MIN, 1, &same, &all);
-      return all == 1;
     }
 
     // Collective: throws on every rank when owned storage would not restore u, which begin could test on u_0 only.
@@ -430,7 +549,7 @@ namespace MrHyDE {
         over_len += overlapped_maps_[set]->getLocalNumElements()*num_vectors_[set];
       }
       const std::uint64_t stored = traj_->numSlotsAllocated() + (traj_->haveBuffers() ? 2 : 0)
-                                   + (staging_.is_null() ? 0 : 1);
+                                   + (staging_.empty() ? 0 : 1);
       return (stored*store_len + (traj_->haveBuffers() ? 2*over_len : 0))*sizeof(ScalarT);
     }
 
@@ -455,11 +574,30 @@ namespace MrHyDE {
     }
 
     void openFile(const int slots, const std::uint64_t length) {
+      if (owned_ && staging_.empty()) {
+        staging_ = this->take(owned_maps_);
+      }
+      if (settings_.host_memory) {
+        const bool fresh = host_slots_.size() < static_cast<size_t>(slots) || host_slot_length_ != length;
+        if (fresh) {
+          slot_generation_.assign(slots, 0);
+        }
+        // pinned pages can run out on one rank, and the other ranks must not wait for it in a collective
+        this->collectively("allocating the " + kind_ + " host slots", [&]() {
+          if (fresh) {
+            host_slots_.clear();
+            host_slot_length_ = 0;
+            for (int s=0; s<slots; ++s) {
+              host_slots_.push_back(HostSlot(Kokkos::view_alloc(Kokkos::WithoutInitializing, "trajectory host slot"),
+                                             static_cast<size_t>(length)));
+            }
+            host_slot_length_ = length;
+          }
+        });
+        return;
+      }
       TEUCHOS_TEST_FOR_EXCEPTION(!(std::is_same<ScalarT,double>::value), std::runtime_error,
         "Error: Solver: Trajectory checkpointing: disk storage needs double precision.");
-      if (owned_ && staging_.is_null()) {
-        staging_ = this->take(owned_maps_)[0];
-      }
       const bool reuse = file_ && file_->numSlots() >= static_cast<size_t>(slots) && file_->slotLength() == length;
       int mine = (reuse || length == 0) ? 1 : 0, all_reuse = 0;
       Teuchos::reduceAll(*comm_, Teuchos::REDUCE_MIN, 1, &mine, &all_reuse);
@@ -469,6 +607,8 @@ namespace MrHyDE {
       file_.reset();
       slot_generation_.assign(slots, 0);
       this->collectively("creating the " + kind_ + " trajectory file in '" + settings_.disk_directory + "'", [&]() {
+        stage_host_ = HostSlot(Kokkos::view_alloc(Kokkos::WithoutInitializing, "trajectory file slot"),
+                               static_cast<size_t>(length));
         if (length > 0) {
           file_.reset(new TrajectoryFile(settings_.disk_directory, settings_.run_id + "." + kind_, comm_->getRank(),
                                          static_cast<size_t>(slots), static_cast<size_t>(length)));
@@ -476,19 +616,45 @@ namespace MrHyDE {
       });
     }
 
+    // Copies the local rows of v into 'buf' from 'off', or back, and returns their number
+    size_t toHost(const vector_RCP & v, const HostSlot & buf, const size_t off) const {
+      auto dv = v->getLocalViewDevice(Tpetra::Access::ReadOnly);
+      const size_t n = dv.extent(0)*dv.extent(1);
+      Kokkos::View<const ScalarT*,device_type,Kokkos::MemoryUnmanaged> flat(dv.data(), n);
+      Kokkos::deep_copy(Kokkos::subview(buf, std::make_pair(off, off + n)), flat);
+      return n;
+    }
+
+    size_t fromHost(const vector_RCP & v, const HostSlot & buf, const size_t off) const {
+      auto dv = v->getLocalViewDevice(Tpetra::Access::ReadWrite);
+      const size_t n = dv.extent(0)*dv.extent(1);
+      Kokkos::View<ScalarT*,device_type,Kokkos::MemoryUnmanaged> flat(dv.data(), n);
+      Kokkos::deep_copy(flat, Kokkos::subview(buf, std::make_pair(off, off + n)));
+      return n;
+    }
+
+    // A disk slot holds the stored rows of every set in set order: the owned rows, gathered on the device, or the
+    // overlapped state
     void diskWrite(const int slot, const State & u) {
-      if (owned_) {
-        this->requireOwnedImport(u, "disk slot " + std::to_string(slot));
-        this->gather(0, staging_, u[0]);
-      }
-      const vector_RCP & from = owned_ ? staging_ : u[0];
+      const Clock::time_point start = Clock::now();
       this->collectively("writing " + kind_ + " disk slot " + std::to_string(slot), [&]() {
-        if (file_) {
+        size_t off = 0;
+        for (size_t set=0; set<u.size(); ++set) {
+          if (owned_) {
+            this->gather(set, staging_[set], u[set]);
+          }
+          const vector_RCP & from = owned_ ? staging_[set] : u[set];
           TEUCHOS_TEST_FOR_EXCEPTION(!from->isConstantStride(), std::runtime_error, "the state is not contiguous");
-          auto view = from->getLocalViewHost(Tpetra::Access::ReadOnly);
-          file_->write(static_cast<size_t>(slot), reinterpret_cast<const double *>(view.data()), file_->slotLength());
+          off += this->toHost(from, settings_.host_memory ? host_slots_[slot] : stage_host_, off);
+        }
+        if (file_) {
+          file_->write(static_cast<size_t>(slot), reinterpret_cast<const double *>(stage_host_.data()), file_->slotLength());
         }
       });
+      if (settings_.host_memory) {
+        host_write_seconds_ += std::chrono::duration<double>(Clock::now() - start).count();
+        ++host_writes_;
+      }
       slot_generation_[slot] = generation_;
       ++disk_writes_;
     }
@@ -497,18 +663,32 @@ namespace MrHyDE {
       TEUCHOS_TEST_FOR_EXCEPTION(slot_generation_[slot] != generation_, std::runtime_error,
         "Error: Solver: Trajectory checkpointing: " + kind_ + " disk slot " + std::to_string(slot)
         + " holds a state of an earlier forward sweep.");
-      vector_RCP & into = owned_ ? staging_ : u[0];
+      const Clock::time_point start = Clock::now();
       this->collectively("reading " + kind_ + " disk slot " + std::to_string(slot), [&]() {
         if (file_) {
+          file_->read(static_cast<size_t>(slot), reinterpret_cast<double *>(stage_host_.data()), file_->slotLength());
+        }
+        size_t off = 0;
+        for (size_t set=0; set<u.size(); ++set) {
+          const vector_RCP & into = owned_ ? staging_[set] : u[set];
           TEUCHOS_TEST_FOR_EXCEPTION(!into->isConstantStride(), std::runtime_error, "the state is not contiguous");
-          auto view = into->getLocalViewHost(Tpetra::Access::OverwriteAll);
-          file_->read(static_cast<size_t>(slot), reinterpret_cast<double *>(view.data()), file_->slotLength());
+          off += this->fromHost(into, settings_.host_memory ? host_slots_[slot] : stage_host_, off);
         }
       });
       if (owned_) {
-        u[0]->doImport(*staging_, *importers_[0], Tpetra::REPLACE);
+        for (size_t set=0; set<u.size(); ++set) {
+          u[set]->doImport(*staging_[set], *importers_[set], Tpetra::REPLACE);
+        }
+      }
+      if (settings_.host_memory) {
+        host_read_seconds_ += std::chrono::duration<double>(Clock::now() - start).count();
+        ++host_reads_;
       }
       ++disk_reads_;
+    }
+
+    std::uint64_t hostSlotBytes() const {
+      return static_cast<std::uint64_t>(host_slots_.size())*host_slot_length_*sizeof(ScalarT);
     }
 
     string kind_;
@@ -519,7 +699,7 @@ namespace MrHyDE {
     std::vector<Teuchos::RCP<LA_Import> > importers_;
     bool owned_allowed_ = true, rows_found_ = true, owned_ = false;
     std::vector<bool> distinct_maps_;
-    std::vector<std::vector<LO> > owned_rows_;   // overlapped row of each owned row
+    std::vector<Kokkos::View<LO*,device_type> > owned_rows_;   // overlapped row of each owned row
     std::vector<size_t> num_vectors_;
 
     Teuchos::RCP<RevolveTrajectory<State> > traj_;
@@ -528,7 +708,13 @@ namespace MrHyDE {
     Teuchos::RCP<SlotPool> pool_;
     CheckpointDecision decision_;
     std::unique_ptr<TrajectoryFile> file_;
-    vector_RCP staging_;                   // owned rows of one disk slot
+    HostSlot stage_host_;                  // one file slot on the host
+    std::vector<HostSlot> host_slots_;     // the disk slots with 'host memory: true'
+    std::uint64_t host_slot_length_ = 0;
+    int ranks_on_gpu_ = 0;                 // ranks sharing this rank's GPU, found at the first begin
+    double host_write_seconds_ = 0.0, host_read_seconds_ = 0.0;
+    long host_writes_ = 0, host_reads_ = 0;
+    State staging_;                        // owned rows of one disk slot, one vector per set
     std::vector<long> slot_generation_;    // forward sweep that wrote each disk slot
     long generation_ = 0, disk_writes_ = 0, disk_reads_ = 0;
 
