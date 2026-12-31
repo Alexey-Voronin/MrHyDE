@@ -46,13 +46,14 @@ AD PhysicsInterface::getDirichletValue(const int & block, const ScalarT & x, con
 View_Sc2 PhysicsInterface::getDirichlet(const int & var,
                                         const int & set,
                                         const int & block,
-                                        const std::string & sidename) {
+                                        const std::string & sidename,
+                                        const int & boundary_numElem) {
   
   // evaluate
   
   auto tdvals = function_managers[block]->evaluate("Dirichlet " + var_list[set][block][var] + " " + sidename,"side ip");
   
-  View_Sc2 dvals("temp dnvals", function_managers[block]->num_elem_, function_managers[block]->num_ip_side_);
+  View_Sc2 dvals("temp dnvals", boundary_numElem, function_managers[block]->num_ip_side_);
   
   // copy values
   parallel_for("physics fill Dirichlet values",

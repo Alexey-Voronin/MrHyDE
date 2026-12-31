@@ -566,7 +566,7 @@ void AssemblyManager<Node>::scatterRes(const size_t & set, VecViewType res_view,
     });
     
   }
-  else if (!Kokkos::SpaceAccessibility<Kokkos::HostSpace,typename LA_exec::memory_space>::accessible && use_atomics_) {
+  else if (!on_host<LA_exec> && use_atomics_) {
     // GPU: one thread per element and run of up to 8 DOFs; the run's loads are issued before its atomic adds, so they overlap
     const int numElem = LIDs.extent(0), nvar = numDOF.extent(0), nrun = (offsets.extent(1)+7)/8;
     parallel_for("assembly insert Jac",

@@ -21,6 +21,9 @@ void DiscretizationInterface::buildDOFManagers() {
   
   num_derivs_required = vector<int>(block_names.size(),0);
   
+  Teuchos::ParameterList & solver_settings = settings->sublist("Solver");
+  const bool keep_set_dofs = solver_settings.isParameter("exact B update") && solver_settings.get<bool>("exact B update");
+
   // DOF manager for the primary variables
   for (size_t set=0; set<physics->set_names.size(); ++set) {
     Teuchos::RCP<panzer::DOFManager> setDOF = Teuchos::rcp(new panzer::DOFManager());
@@ -61,6 +64,10 @@ void DiscretizationInterface::buildDOFManagers() {
       if (comm->getRank() == 0) {
         setDOF->printFieldInformation(cout);
       }
+    }
+
+    if (keep_set_dofs) {
+      set_dofs.push_back(setDOF);
     }
 
     // Instead of storing the DOF manager, which holds onto the mesh, we extract what we need
@@ -147,18 +154,15 @@ void DiscretizationInterface::buildDOFManagers() {
     //panzer_orientations.clear();
     panzer_orientations = Kokkos::View<Intrepid2::Orientation*,HostDevice>("panzer orients",totalElem);
   
-    using NodeView = Kokkos::View<GO*, Kokkos::DefaultHostExecutionSpace>;
+    // Views of the connectivity itself, as panzer::buildIntrepidOrientation makes them: no allocation per element
+    using NodeView = Kokkos::View<const GO*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged> >;
     
     // Add owned orientations
     {
       for (size_t block=0; block<block_names.size(); ++block) {
         for (size_t c=0; c<my_elements[block].extent(0); ++c) {
           size_t elemID = my_elements[block](c);
-          const GO * nodes = oconn->getConnectivity(elemID);
-          NodeView node_view("nodes",num_nodes_per_cell);
-          for (int node=0; node<num_nodes_per_cell; ++node) {
-            node_view(node) = nodes[node];
-          }
+          NodeView node_view(oconn->getConnectivity(elemID), num_nodes_per_cell);
           panzer_orientations(elemID) = Intrepid2::Orientation::getOrientation(topology, node_view);
           
         }
@@ -385,18 +389,14 @@ void DiscretizationInterface::buildPhaseDOFManagers() {
     //panzer_orientations.clear();
     phase_panzer_orientations = Kokkos::View<Intrepid2::Orientation*,HostDevice>("panzer orients",totalElem);
   
-    using NodeView = Kokkos::View<GO*, Kokkos::DefaultHostExecutionSpace>;
+    using NodeView = Kokkos::View<const GO*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged> >;
     
     // Add owned orientations
     {
       for (size_t block=0; block<block_names.size(); ++block) {
         for (size_t c=0; c<totalElem; ++c) {
           size_t elemID = c;
-          const GO * nodes = oconn->getConnectivity(elemID);
-          NodeView node_view("nodes",num_nodes_per_cell);
-          for (int node=0; node<num_nodes_per_cell; ++node) {
-            node_view(node) = nodes[node];
-          }
+          NodeView node_view(oconn->getConnectivity(elemID), num_nodes_per_cell);
           phase_panzer_orientations(elemID) = Intrepid2::Orientation::getOrientation(topology, node_view);
           
         }
@@ -1000,6 +1000,29 @@ Kokkos::View<int****,HostDevice> DiscretizationInterface::getSideInfo(const size
 
 vector<vector<int> > DiscretizationInterface::getOffsets(const int & set, const int & block) {
   return offsets[set][block];
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////
+
+Teuchos::RCP<panzer::DOFManager> DiscretizationInterface::getSetDOFManager(const size_t & set, const string & var) {
+  Teuchos::RCP<panzer::DOFManager> none;
+  if (set >= set_dofs.size() || set_dofs[set]->getNumFields() != 1) {
+    return none;
+  }
+  for (size_t block=0; block<block_names.size(); ++block) {
+    if (physics->var_list[set][block].size() != 1 || physics->var_list[set][block][0] != var || physics->use_DG[set][block][0]) {
+      return none;
+    }
+  }
+  return set_dofs[set];
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////
+
+void DiscretizationInterface::releaseSetDOFManagers() {
+  set_dofs.clear();
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////////

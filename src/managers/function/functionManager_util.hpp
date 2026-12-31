@@ -162,7 +162,7 @@ void FunctionManager<EvalT>::inputs(const size_t & findex, const size_t & tindex
         degree[s] = 1;
       }
     }
-    foreign = isFree(degree) && leaf != "x" && leaf != "y" && leaf != "z";
+    foreign = isFree(degree) && leaf != "x" && leaf != "y" && leaf != "z" && leaf != "t";
     return;
   }
   std::vector<int> d;

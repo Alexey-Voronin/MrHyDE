@@ -1,0 +1,22 @@
+%YAML 1.1
+---
+# Guard deck: input_adfree.yaml with the EM energy times 1 + t/(100 fs), a time factor neither 0 nor 1; the run must stop with the AD-free adjoint's message.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: ../checkpointing/input_grad.yaml
+  Physics input file: ../checkpointing/input_grad.yaml
+  Discretization input file: ../checkpointing/input_grad.yaml
+  Parameters input file: ../checkpointing/input_grad.yaml
+  Functions input file: ../checkpointing/input_grad.yaml
+  Solver input file: ../checkpointing/input_grad.yaml
+  Analysis input file: ../checkpointing/input_grad.yaml
+  Postprocess input file: ../checkpointing/input_grad.yaml
+  Solver:
+    AD-free adjoint: true
+  Analysis:
+    gradient storage file: grad_guard
+  Postprocess:
+    Objective functions:
+      EM Energy:
+        function: '(1.0+t/1.0e-13)*(0.5*permittivity*(E[x]*E[x]+E[y]*E[y]+E[z]*E[z]) + 0.5/permeability*(B[x]*B[x]+B[y]*B[y]+B[z]*B[z]))'
+...

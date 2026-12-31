@@ -1906,10 +1906,10 @@ void AnalysisManager::writeOptVectorToFile(MrHyDE_OptVector & vec, const string 
 // Each rank removes its own file from dir, then rank 0 removes dir; a missing dir is not an error.
 // ========================================================================================
 
-static void removeParameterDirectory(const Teuchos::Comm<int> & comm, const string & dir) {
+static void removeParameterDirectory(const Teuchos::Comm<int> & comm, const string & dir, const bool every_rank = true) {
   const string mine = dir + "/r" + std::to_string(comm.getRank()) + ".bin";
   string msg;
-  if (std::remove(mine.c_str()) != 0 && errno != ENOENT) {
+  if (every_rank && std::remove(mine.c_str()) != 0 && errno != ENOENT) {
     msg = "Error: could not remove '" + mine + "': " + std::strerror(errno);
   }
   throwFirstError(comm, msg);
@@ -1956,11 +1956,30 @@ void AnalysisManager::writeParametersBinary(MrHyDE_OptVector & vec, const string
   const long long dump_id = rank0[0];
   const bool have_dir = rank0[1] != 0;
 
-  // A .tmp left by an interrupted write goes first.
-  removeParameterDirectory(comm, tmp);
+  // A .tmp left by an interrupted write goes first, removed by rank 0 alone: on NFS another node can still see the last
+  // write's .tmp, which rank 0 has renamed into place, under this name
+  removeParameterDirectory(comm, tmp, false);
   string msg;
+  // rank 0's mark in the new directory, named after this dump, tells the other ranks that they see the same one
+  const string mark = tmp + "/.writer." + std::to_string(static_cast<uint64_t>(dump_id));
   if (comm.getRank() == 0 && ::mkdir(tmp.c_str(), 0777) != 0) {
     msg = "Error: could not create the directory '" + tmp + "': " + std::strerror(errno);
+  }
+  else if (comm.getRank() == 0 && !std::ofstream(mark)) {
+    msg = "Error: could not create the file '" + mark + "'.";
+  }
+  throwFirstError(comm, msg);
+  // Another node's NFS client can keep its failed lookup of the new directory for seconds; a mkdir there (EEXIST)
+  // makes it look again, and a directory without the mark is not the one rank 0 made
+  if (comm.getRank() != 0) {
+    struct stat st;
+    if (::stat(mark.c_str(), &st) != 0) {
+      ::mkdir(tmp.c_str(), 0777);
+      if (::stat(mark.c_str(), &st) != 0) {
+        msg = "Error: '" + tmp + "' is not the directory rank 0 created: the parameter files need a file system every "
+              "rank shares.";
+      }
+    }
   }
   throwFirstError(comm, msg);
 

@@ -295,92 +295,101 @@ void maxwell<EvalT>::volumeResidual() {
           fused = fused && u0.data() == uE.data() && u1.data() == uEt.data() && u2.data() == uB.data();
         }
         
-        bool order1 = bE.extent(1) == 12 && bEt.extent(1) == 12 && bB.extent(1) == 6 &&
-                      basis.extent(1) == 12 && basis.extent(2) == 8;
-        // Raw database tables with the key read once per element: the compressed accessors reload the key at every access
-        const bool hk = basis.getHaveKey();
-        bool onekey = bE.getHaveKey() == hk && bEt.getHaveKey() == hk && bB.getHaveKey() == hk &&
-                      basis_curl.getHaveKey() == hk && wts.getHaveKey() == hk;
-        if (hk) {
-          auto kd = basis.getKey().data();
-          onekey = onekey && bE.getKey().data() == kd && bEt.getKey().data() == kd && bB.getKey().data() == kd &&
-                   basis_curl.getKey().data() == kd && wts.getKey().data() == kd;
-        }
         bool fused_fast = false;
-        if constexpr (std::is_same<EvalT,ScalarT>::value) {
-          auto key = basis.getKey();
-          auto tE = bE.getView();
-          auto tEt = bEt.getView();
-          auto tB = bB.getView();
-          auto tbasis = basis.getView();
-          auto tcurl = basis_curl.getView();
-          auto twts = wts.getView();
-          // GPU only: g++ with FMA contracts these register sums differently from the general kernel, which changes CPU results in the last bit
-          if (fused && onekey && order1 && !Kokkos::SpaceAccessibility<Kokkos::HostSpace,AssemblyMem>::accessible) {
-            // Order-1 hexes at 8 points: the kernel below with its values and 12 residual entries held locally, same sums in the same order
-            parallel_for("Maxwells E volume resid fused p1",
-                         RangePolicy<AssemblyExec>(0,wkset->numElem),
-                         MRHYDE_LAMBDA (const int elem ) {
-              const int k = hk ? key(elem) : elem;
-              EvalT ue[12], uet[12], ub[6], r[12];
-              for (int dof=0; dof<12; dof++ ) {
-                ue[dof] = uE(elem,dof);
-                uet[dof] = uEt(elem,dof);
-                r[dof] = res(elem,off(dof));
-              }
-              for (int dof=0; dof<6; dof++ ) {
-                ub[dof] = uB(elem,dof);
-              }
-              for (int pt=0; pt<8; pt++ ) {
-                EvalT Ex = ue[0]*tE(k,0,pt,0), Ey = ue[0]*tE(k,0,pt,1), Ez = ue[0]*tE(k,0,pt,2);
-                for (int dof=1; dof<12; dof++ ) {
-                  Ex += ue[dof]*tE(k,dof,pt,0);
-                  Ey += ue[dof]*tE(k,dof,pt,1);
-                  Ez += ue[dof]*tE(k,dof,pt,2);
-                }
-                EvalT dEx_dt = uet[0]*tEt(k,0,pt,0), dEy_dt = uet[0]*tEt(k,0,pt,1), dEz_dt = uet[0]*tEt(k,0,pt,2);
-                for (int dof=1; dof<12; dof++ ) {
-                  dEx_dt += uet[dof]*tEt(k,dof,pt,0);
-                  dEy_dt += uet[dof]*tEt(k,dof,pt,1);
-                  dEz_dt += uet[dof]*tEt(k,dof,pt,2);
-                }
-                EvalT Bx = ub[0]*tB(k,0,pt,0), By = ub[0]*tB(k,0,pt,1), Bz = ub[0]*tB(k,0,pt,2);
-                for (int dof=1; dof<6; dof++ ) {
-                  Bx += ub[dof]*tB(k,dof,pt,0);
-                  By += ub[dof]*tB(k,dof,pt,1);
-                  Bz += ub[dof]*tB(k,dof,pt,2);
-                }
-                const EvalT w = twts(k,pt);
-                EvalT eps = epsilon(elem,pt);
-                EvalT f0 = (rindex(elem,pt)*rindex(elem,pt)*dEx_dt + 1.0/eps*(sigma(elem,pt)*Ex + current_x(elem,pt)))*w;
-                EvalT f1 = (rindex(elem,pt)*rindex(elem,pt)*dEy_dt + 1.0/eps*(sigma(elem,pt)*Ey + current_y(elem,pt)))*w;
-                EvalT f2 = (rindex(elem,pt)*rindex(elem,pt)*dEz_dt + 1.0/eps*(sigma(elem,pt)*Ez + current_z(elem,pt)))*w;
-
-                EvalT c0 = -1.0/mu(elem,pt)*1.0/eps*Bx*w;
-                EvalT c1 = -1.0/mu(elem,pt)*1.0/eps*By*w;
-                EvalT c2 = -1.0/mu(elem,pt)*1.0/eps*Bz*w;
-                for (int dof=0; dof<12; dof++ ) {
-                  r[dof] += f0*tbasis(k,dof,pt,0) + c0*tcurl(k,dof,pt,0);
-                  r[dof] += f1*tbasis(k,dof,pt,1) + c1*tcurl(k,dof,pt,1);
-                  r[dof] += f2*tbasis(k,dof,pt,2) + c2*tcurl(k,dof,pt,2);
-                }
-              }
-              for (int dof=0; dof<12; dof++ ) {
-                res(elem,off(dof)) = r[dof];
-              }
-            });
-            fused_fast = true;
+        // GPU only: CPU builds keep the general kernel below, since a compiler may contract a restructured kernel's sums differently
+        if constexpr (std::is_same<EvalT,ScalarT>::value && !on_host<AssemblyMem>) {
+          bool order1 = bE.extent(1) == 12 && bEt.extent(1) == 12 && bB.extent(1) == 6 &&
+                        basis.extent(1) == 12 && basis.extent(2) == 8;
+          // Raw database tables with the key read once per element: the compressed accessors reload the key at every access
+          const bool hk = basis.getHaveKey();
+          bool onekey = bE.getHaveKey() == hk && bEt.getHaveKey() == hk && bB.getHaveKey() == hk &&
+                        basis_curl.getHaveKey() == hk && wts.getHaveKey() == hk;
+          if (hk) {
+            auto kd = basis.getKey().data();
+            onekey = onekey && bE.getKey().data() == kd && bEt.getKey().data() == kd && bB.getKey().data() == kd &&
+                     basis_curl.getKey().data() == kd && wts.getKey().data() == kd;
           }
-          else if (fused && onekey) {
-            // Order 2 on affine hexes, from tensor data checked against these very tables: sum factorization
-            const TensorHexData & th = wkset->tensor_hex;
-            if (th.ok && tE.data() == th.tableE.data() && tEt.data() == th.tableE.data() && tbasis.data() == th.tableE.data() &&
-                tcurl.data() == th.tableCurlE.data() && tB.data() == th.tableB.data()) {
-              fused_fast = this->volumeResidualETensor(uE, uEt, uB, twts, key, hk, res, off,
-                                                       mu, epsilon, sigma, rindex, current_x, current_y, current_z);
+          if (fused && onekey) {
+            auto key = basis.getKey();
+            auto tE = bE.getView();
+            auto tEt = bEt.getView();
+            auto tB = bB.getView();
+            auto tbasis = basis.getView();
+            auto tcurl = basis_curl.getView();
+            auto twts = wts.getView();
+            if (order1) {
+              const DirectScatter ds = wkset->direct_scatter;
+              // Order-1 hexes at 8 points: the kernel below with its values and 12 residual entries held locally, same sums in the same order
+              parallel_for("Maxwells E volume resid fused p1",
+                           RangePolicy<AssemblyExec>(0,wkset->numElem),
+                           MRHYDE_LAMBDA (const int elem ) {
+                const int k = hk ? key(elem) : elem;
+                EvalT ue[12], uet[12], ub[6], r[12];
+                for (int dof=0; dof<12; dof++ ) {
+                  ue[dof] = uE(elem,dof);
+                  uet[dof] = uEt(elem,dof);
+                  r[dof] = res(elem,off(dof));
+                }
+                for (int dof=0; dof<6; dof++ ) {
+                  ub[dof] = uB(elem,dof);
+                }
+                for (int pt=0; pt<8; pt++ ) {
+                  EvalT Ex = ue[0]*tE(k,0,pt,0), Ey = ue[0]*tE(k,0,pt,1), Ez = ue[0]*tE(k,0,pt,2);
+                  for (int dof=1; dof<12; dof++ ) {
+                    Ex += ue[dof]*tE(k,dof,pt,0);
+                    Ey += ue[dof]*tE(k,dof,pt,1);
+                    Ez += ue[dof]*tE(k,dof,pt,2);
+                  }
+                  EvalT dEx_dt = uet[0]*tEt(k,0,pt,0), dEy_dt = uet[0]*tEt(k,0,pt,1), dEz_dt = uet[0]*tEt(k,0,pt,2);
+                  for (int dof=1; dof<12; dof++ ) {
+                    dEx_dt += uet[dof]*tEt(k,dof,pt,0);
+                    dEy_dt += uet[dof]*tEt(k,dof,pt,1);
+                    dEz_dt += uet[dof]*tEt(k,dof,pt,2);
+                  }
+                  EvalT Bx = ub[0]*tB(k,0,pt,0), By = ub[0]*tB(k,0,pt,1), Bz = ub[0]*tB(k,0,pt,2);
+                  for (int dof=1; dof<6; dof++ ) {
+                    Bx += ub[dof]*tB(k,dof,pt,0);
+                    By += ub[dof]*tB(k,dof,pt,1);
+                    Bz += ub[dof]*tB(k,dof,pt,2);
+                  }
+                  const EvalT w = twts(k,pt);
+                  EvalT eps = epsilon(elem,pt);
+                  EvalT f0 = (rindex(elem,pt)*rindex(elem,pt)*dEx_dt + 1.0/eps*(sigma(elem,pt)*Ex + current_x(elem,pt)))*w;
+                  EvalT f1 = (rindex(elem,pt)*rindex(elem,pt)*dEy_dt + 1.0/eps*(sigma(elem,pt)*Ey + current_y(elem,pt)))*w;
+                  EvalT f2 = (rindex(elem,pt)*rindex(elem,pt)*dEz_dt + 1.0/eps*(sigma(elem,pt)*Ez + current_z(elem,pt)))*w;
+
+                  EvalT c0 = -1.0/mu(elem,pt)*1.0/eps*Bx*w;
+                  EvalT c1 = -1.0/mu(elem,pt)*1.0/eps*By*w;
+                  EvalT c2 = -1.0/mu(elem,pt)*1.0/eps*Bz*w;
+                  for (int dof=0; dof<12; dof++ ) {
+                    r[dof] += f0*tbasis(k,dof,pt,0) + c0*tcurl(k,dof,pt,0);
+                    r[dof] += f1*tbasis(k,dof,pt,1) + c1*tcurl(k,dof,pt,1);
+                    r[dof] += f2*tbasis(k,dof,pt,2) + c2*tcurl(k,dof,pt,2);
+                  }
+                }
+                if (ds.allowed) {
+                  for (int dof=0; dof<12; dof++ ) {
+                    ds.add(elem, off(dof), r[dof]);
+                  }
+                }
+                else {
+                  for (int dof=0; dof<12; dof++ ) {
+                    res(elem,off(dof)) = r[dof];
+                  }
+                }
+              });
+              fused_fast = true;
+              wkset->direct_scatter.done = ds.allowed;
             }
-            // Other sizes run the team kernel on the GPU; CPU builds keep the general kernel, since a compiler may fuse a restructured kernel's sums differently
-            if constexpr (!Kokkos::SpaceAccessibility<Kokkos::HostSpace,AssemblyMem>::accessible) {
+            else {
+              // Order 2 on affine hexes, from tensor data checked against these very tables: sum factorization
+              const TensorHexData & th = wkset->tensor_hex;
+              if (th.ok && tE.data() == th.tableE.data() && tEt.data() == th.tableE.data() && tbasis.data() == th.tableE.data() &&
+                  tcurl.data() == th.tableCurlE.data() && tB.data() == th.tableB.data()) {
+                fused_fast = this->volumeResidualETensor(uE, uEt, uB, twts, key, hk, res, off,
+                                                         mu, epsilon, sigma, rindex, current_x, current_y, current_z);
+              }
+              // Other sizes run the team kernel
               if (!fused_fast) {
                 fused_fast = this->volumeResidualETeam(uE, uEt, uB, tE, tEt, tB, tbasis, tcurl, twts, key, hk, res, off,
                                                        mu, epsilon, sigma, rindex, current_x, current_y, current_z);
@@ -619,6 +628,7 @@ bool maxwell<EvalT>::volumeResidualETeam(View_EvalT2 uE, View_EvalT2 uEt, View_E
   }
   const size_t bytes = Scratch::shmem_size(6, npts, ept);
   const int nteams = (numElem + ept - 1)/ept;
+  const DirectScatter ds = wkset->direct_scatter;
   
   // Team size divides the point and row counts when it can, so no thread idles in either phase
   const int g = std::gcd(npts, nE);
@@ -719,7 +729,12 @@ bool maxwell<EvalT>::volumeResidualETeam(View_EvalT2 uE, View_EvalT2 uEt, View_E
 #pragma unroll
           for (int j=0; j<8; j++ ) {
             if (j < rpg && d0+j < nE) {
-              res(elem,off(d0+j)) = r[j];
+              if (ds.allowed) {
+                ds.add(elem, off(d0+j), r[j]);
+              }
+              else {
+                res(elem,off(d0+j)) = r[j];
+              }
             }
           }
         }
@@ -732,6 +747,7 @@ bool maxwell<EvalT>::volumeResidualETeam(View_EvalT2 uE, View_EvalT2 uEt, View_E
   }
   auto policy = TeamPol(nteams, std::min(tsize, tmax), ept).set_scratch_size(0, Kokkos::PerTeam(bytes));
   parallel_for("Maxwells E volume resid team", policy, kernel);
+  wkset->direct_scatter.done = ds.allowed;
   return true;
 }
 
@@ -757,6 +773,7 @@ bool maxwell<EvalT>::volumeResidualETensor(View_EvalT2 uE, View_EvalT2 uEt, View
   if (numElem == 0 || twts.extent(1) != (size_t)NP) {
     return false;
   }
+  const DirectScatter ds = wkset->direct_scatter;
   
   // One thread per element: gather through the orientation, interpolate by 1D contractions, test with their transposes
   parallel_for("Maxwells E volume resid tensor",
@@ -907,10 +924,20 @@ bool maxwell<EvalT>::volumeResidualETensor(View_EvalT2 uE, View_EvalT2 uEt, View
     test(eh[2], 1.0, NC, NC, NO, l, l, o, rh+36);
     test(bh[0], 1.0, NC, NC, NO, l, dl, o, rh+36);
     test(bh[1], -1.0, NC, NC, NO, dl, l, o, rh+36);
-    for (int s=0; s<NE; s++) {
-      res(elem,off(srcE(k,s))) += sgnE(k,s)*rh[s];
+    if (ds.allowed) {
+      // The row's value is what the scatter would add: the current entry (zero after the reset) plus this term
+      for (int s=0; s<NE; s++) {
+        const int row = off(srcE(k,s));
+        ds.add(elem, row, res(elem,row) + sgnE(k,s)*rh[s]);
+      }
+    }
+    else {
+      for (int s=0; s<NE; s++) {
+        res(elem,off(srcE(k,s))) += sgnE(k,s)*rh[s];
+      }
     }
   });
+  wkset->direct_scatter.done = ds.allowed;
   return true;
 }
 

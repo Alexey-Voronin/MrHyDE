@@ -53,12 +53,12 @@ Teuchos::RCP<Tpetra::MultiVector<ScalarT,LO,GO,Node> > LinearAlgebraInterface<No
 // ========================================================================================
 
 template<class Node>
-void LinearAlgebraInterface<Node>::exportVectorFromOverlapped(const size_t & set, vector_RCP & vec, vector_RCP & vec_over) {
+void LinearAlgebraInterface<Node>::exportVectorFromOverlapped(const size_t & set, vector_RCP & vec, vector_RCP & vec_over, const bool restricted) {
   Teuchos::TimeMonitor mattimer(*exporttimer);
   if (comm->getSize() > 1) {
-    vec->putScalar(0.0);
+    // The export copies every owned row before it adds the ghosts' contributions, so the target needs no zero fill
     vec->doExport(*vec_over, *(/** @brief Exporters for owned→overlapped communication. */
-                               exporter[set]), Tpetra::ADD);
+                               exporter[set]), Tpetra::ADD, restricted);
   }
   else {
     vec->assign(*vec_over);
@@ -72,7 +72,6 @@ template<class Node>
 void LinearAlgebraInterface<Node>::exportVectorFromOverlappedReplace(const size_t & set, vector_RCP & vec, vector_RCP & vec_over) {
   Teuchos::TimeMonitor mattimer(*exporttimer);
   if (comm->getSize() > 1) {
-    vec->putScalar(0.0);
     vec->doExport(*vec_over, *(exporter[set]), Tpetra::REPLACE);
   }
   else {
@@ -86,7 +85,6 @@ void LinearAlgebraInterface<Node>::exportVectorFromOverlappedReplace(const size_
 template<class Node>
 void LinearAlgebraInterface<Node>::exportParamVectorFromOverlapped(vector_RCP & vec, vector_RCP & vec_over) {
   Teuchos::TimeMonitor mattimer(*exporttimer);
-  vec->putScalar(0.0);
   vec->doExport(*vec_over, *param_exporter, Tpetra::ADD);
 }
 
@@ -96,7 +94,6 @@ void LinearAlgebraInterface<Node>::exportParamVectorFromOverlapped(vector_RCP & 
 template<class Node>
 void LinearAlgebraInterface<Node>::exportParamVectorFromOverlappedReplace(vector_RCP & vec, vector_RCP & vec_over) {
   Teuchos::TimeMonitor mattimer(*exporttimer);
-  vec->putScalar(0.0);
   vec->doExport(*vec_over, *param_exporter, Tpetra::REPLACE);
 }
 
@@ -111,9 +108,9 @@ void LinearAlgebraInterface<Node>::importVectorToOverlapped(const size_t & set, 
     vec_over->assign(*vec);
     return;
   }
-  vec_over->putScalar(0.0);
+  // The import copies the owned rows and writes each ghost from its owner, so INSERT needs no zero fill
   vec_over->doImport(*vec, *(/** @brief Importers for overlapped→owned communication. */
-                             importer[set]), Tpetra::ADD);
+                             importer[set]), Tpetra::INSERT);
 }
 
 // ========================================================================================

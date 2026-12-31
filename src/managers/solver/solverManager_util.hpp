@@ -27,7 +27,10 @@ void SolverManager<Node>::projectDirichlet(const size_t & set) {
     else {
       fixedDOF_soln.push_back(linalg->getNewOverlappedVector(set));
     }
-    
+    if (zeroDirichletData[set]) {
+      return;
+    }
+
     vector_RCP glfixedDOF_soln = linalg->getNewVector(set);
     
     vector_RCP rhs = linalg->getNewOverlappedVector(set);
@@ -270,11 +273,21 @@ void SolverManager<Node>::setInitial(vector<Teuchos::RCP<Tpetra::MultiVector<Sca
     else {
       
       vector_RCP glinitial = linalg->getNewVector(set);
-      
+
+      // Zero data project to zero, but a Chebyshev or multigrid setup would draw from Tpetra's random pool and shift later draws
+      bool skip_zero = false;
+      if (zeroInitialData[set] && set < linalg->context_L2.size()) {
+        const auto & l2 = linalg->context_L2[set];
+        Teuchos::ParameterList & solver_list = settings->sublist("Solver");
+        const string variant = solver_list.isParameter("preconditioner variant") ? solver_list.get<string>("preconditioner variant") : "RELAXATION";
+        skip_zero = !l2->use_preconditioner || l2->use_direct ||
+                    (l2->prec_type == "Ifpack2" && (variant == "RELAXATION" || variant == "ILUT" || variant == "RILUK"));
+      }
+
       if (initial_type == "previous set" && set>0) {
         initial->update(1.0, *(initial_solns[set-1]), 0.0);
       }
-      else if (initial_type == "L2-projection") {
+      else if (initial_type == "L2-projection" && !skip_zero) {
         // Compute the L2 projection of the initial data into the discrete space
         vector_RCP rhs = linalg->getNewOverlappedVector(set);
         matrix_RCP mass = linalg->getNewOverlappedMatrix(set);
@@ -352,6 +365,21 @@ Teuchos::RCP<Tpetra::MultiVector<ScalarT,LO,GO,Node> > SolverManager<Node>::blan
   size_t set = 0; // hard coded since somebody uses this
   vector_RCP F_soln = linalg->getNewOverlappedVector(set);
   return F_soln;
+}
+
+// ========================================================================================
+// ========================================================================================
+
+template<class Node>
+Teuchos::RCP<Tpetra::MultiVector<ScalarT,LO,GO,Node> >
+SolverManager<Node>::workVector(vector<vector_RCP> & v, const size_t & set, const bool & overlapped) {
+  if (v.size() <= set) {
+    v.resize(set+1);
+  }
+  if (v[set].is_null()) {
+    v[set] = overlapped ? linalg->getNewOverlappedVector(set) : linalg->getNewVector(set);
+  }
+  return v[set];
 }
 
 ////////////////////////////////////////////////////////////////////////////////

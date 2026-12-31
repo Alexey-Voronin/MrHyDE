@@ -1,0 +1,21 @@
+%YAML 1.1
+---
+# Guard deck: input_hv_adfree.yaml with the EM energy plus a quartic term in E[x]; the ROL run must stop with the
+# AD-free adjoint's message.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Physics input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Discretization input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Parameters input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Functions input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Solver input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Analysis input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Postprocess input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Solver:
+    AD-free adjoint: true
+  Postprocess:
+    Objective functions:
+      EM Energy:
+        function: '0.5*permittivity*(E[x]*E[x]+E[y]*E[y]+E[z]*E[z]) + 0.5/permeability*(B[x]*B[x]+B[y]*B[y]+B[z]*B[z]) + 1.0e-24*(E[x]*E[x])^2'
+...

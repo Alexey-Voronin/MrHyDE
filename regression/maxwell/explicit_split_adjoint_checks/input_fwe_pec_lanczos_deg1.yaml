@@ -1,0 +1,25 @@
+%YAML 1.1
+---
+# fwe_pec_lanczos at Chebyshev degree 1 with the averaged loss on an assembled mass and the operator check off:
+# the mass inverse applies no mass, but the loss set's Lanczos estimate at its first step does.
+ANONYMOUS:
+  Mesh input file: input_fwe_pec.yaml
+  Physics input file: input_fwe_pec.yaml
+  Discretization input file: input_fwe_pec.yaml
+  Parameters input file: input_fwe_pec.yaml
+  Functions input file: input_fwe_pec.yaml
+  Solver input file: input_fwe_pec.yaml
+  Analysis input file: input_fwe_pec.yaml
+  Postprocess input file: input_fwe_pec.yaml
+  Mesh:
+    shape: tet
+  Solver:
+    mass inverse: Chebyshev
+    Chebyshev interval: Lanczos
+    Chebyshev degree: 1
+    averaged loss: true
+    explicit adjoint operator check: false
+    matrix free: false
+    sparse mass format: false
+    use sparsifying mass quadrature: false
+...

@@ -325,8 +325,7 @@ void SolverManager<Node>::buildParamGradient(matrix_RCP & D0,
   hcurl_dof->buildGlobalUnknowns();
 
   Teuchos::RCP<Thyra::LinearOpBase<ScalarT> > D0_thyra =
-    panzer::buildInterpolation(conn, hgrad_dof, hcurl_dof, hgrad_name, hcurl_name,
-                               Intrepid2::OPERATOR_GRAD, 1000, false, true, false);
+    buildInterpolationOp(conn, hgrad_dof, hcurl_dof, hgrad_name, hcurl_name, Intrepid2::OPERATOR_GRAD);
   matrix_RCP D0_aux = Teuchos::rcp_dynamic_cast<LA_CrsMatrix>(
     Thyra::TpetraOperatorVectorExtraction<ScalarT,LO,GO,Node>::getTpetraOperator(D0_thyra), true);
   const Teuchos::RCP<const Map> aux_edge_map = D0_aux->getRangeMap();

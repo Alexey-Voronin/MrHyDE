@@ -81,6 +81,9 @@ struct ExplicitMassInverse {
   ScalarT lo = 1.0, hi = 1.0;     // Chebyshev: bounds on eig(D^-1 M), D = diagMass, from the element masses
   int degree = 1;                 // Chebyshev: degree of the residual polynomial (degree-1 mass applies)
   ScalarT eps = 0.0;              // Chebyshev: relative error bound, max(1/T_k, 10 k u)
+  int forced = 0;                 // Chebyshev: 'Chebyshev degree', 0 = from tol
+  int lanczos = 0;                // Chebyshev: Lanczos steps for the interval ('Chebyshev interval: Lanczos'), 0 = element bounds
+  ScalarT elem_lo = 1.0, elem_hi = 1.0;   // Chebyshev: the element bounds, which hold the Lanczos interval
   Teuchos::RCP<Teuchos::Time> timer;   // applyExplicitMassInverse on this set, every mode
   bool exactlyLinear() const {
     return mode == Mode::Lumped || mode == Mode::Chebyshev || (mode == Mode::L2 && direct) || tol <= 1.0e-12;
@@ -243,6 +246,10 @@ public:
                                                const Teuchos::RCP<const Tpetra::Map<LO,GO,Node> > & aux_map,
                                                const std::unordered_map<GO,GO> & aux2prim,
                                                const std::string & label);
+  // Local index on to_map of each from_map GID, for numberings from the same DOF manager; throws on a missing GID.
+  Kokkos::View<LO*, LA_device> sameGidTable(const Teuchos::RCP<const Tpetra::Map<LO,GO,Node> > & from_map,
+                                            const Teuchos::RCP<const Tpetra::Map<LO,GO,Node> > & to_map,
+                                            const std::string & label);
   // Build D0 on the primary edge numbering and M1 on the edge block.
   void buildAuxiliaryGradient(const size_t & set,
                               const Teuchos::RCP<LinearSolverContext<Node> > & cntxt,
@@ -415,6 +422,26 @@ public:
   // Once per run: PostprocessManager::checkExplicitForms and, for the adjoint, the control transpose; throws what they refuse.
   void checkExplicitForms();
 
+  // After a forward run of the given steps that recorded the objectives: PostprocessManager::explicitTimeFactors;
+  // throws what it refuses.
+  void checkExplicitTimeFactors(const size_t & steps);
+
+  // The random E and B of the form probes, overlapped, with E zero on fixed DOFs; E and B owned
+  void explicitProbeStates(vector_RCP & E, vector_RCP & Eo, vector_RCP & B, vector_RCP & Bo);
+
+  // 'AD-free adjoint: true' on a transient run that computes an adjoint with an implicit stepper
+  bool adFreeAdjointActive() const;
+
+  // Before the first forward step: refuses what the AD-free adjoint does not differentiate (solverManager_adfreeAdjoint.hpp)
+  void checkAdFreeAdjoint();
+
+  // After a forward run of the given steps: one objective record per step and the time window factors, or throw
+  void checkAdFreeTimeFactors(const size_t & steps);
+
+  // The AD-free probe states of physics set 0 (overlapped): only E, only B (public: nvcc needs it for its kernel)
+  void adFreeProbeStates(vector_RCP & UE, vector_RCP & UB);
+  void zeroSetVariable(vector_RCP & u_over, const size_t & set, const size_t & var);
+
   /**
    * @brief x = deltat*b(stage)*P M_set^{-1} P rhs, with the mass inverse explicitMassInv[set];
    *        P zeroes the fixed (Dirichlet) DOFs.
@@ -459,7 +486,7 @@ public:
   void explicitHalfStepB(vector_RCP & E_over, vector_RCP & B_over);
 
   // du = -wt C_h E on the owned B rows from the overlapped E; M_B C_h = K^T makes it wt M_B^{-1} r_B(E).
-  void applyExplicitCurl(vector_RCP & E_over, vector_RCP & du, const ScalarT & wt);
+  void applyExplicitCurl(vector_RCP & E_over, vector_RCP & du, const ScalarT & wt, const ScalarT & beta = 0.0);
 
   /**
    * @brief Start state of a forward sweep: strong Dirichlet values and, with the second-order
@@ -497,6 +524,9 @@ public:
   
   /** @brief Return a blank state vector */
   vector_RCP blankState();
+  
+  // v[set], allocated on first use and kept: on a GPU each allocation fences the device
+  vector_RCP workVector(vector<vector_RCP> & v, const size_t & set, const bool & overlapped);
   
   /** @brief Load solution from restart files */
   vector<vector_RCP> getRestartSolution();
@@ -537,6 +567,10 @@ public:
 
   void chebyshevMassInverse(const size_t & set, const ExplicitMassInverse & minv,
                             const ScalarT & wt, vector_RCP & rhs, vector_RCP & x);
+
+  void setChebyshevDegree(ExplicitMassInverse & minv) const;
+
+  void lanczosChebyshevInterval(const size_t & set);
   
   void setForwardStates(vector<vector<vector_RCP> > & fwd_states);
   
@@ -594,6 +628,7 @@ public:
   bool useL2proj;                // Use L2 projection for some operations
   bool discretized_stochastic;   // Whether stochastic parameters are discretized fields
   bool fully_explicit;           // True if scheme is fully explicit
+  bool adfree_adjoint = false;   // 'AD-free adjoint': the implicit adjoint's objective derivatives without AD
   bool explicit_split_second_order = false; // second-order E/B split: midpoint source and averaged loss on E, Bhat in the output, initial half step on B, leapfrog time rule in J (trapezoid on E, midpoint on B)
   bool use_custom_PCG;           // Use customized PCG instead of standard
   bool isInitial;                // Flags first iteration of transient solve
@@ -643,7 +678,9 @@ public:
 
   vector<bool> scalarDirichletData;   // True if scalar Dirichlet values exist
   vector<bool> staticDirichletData;   // True if static Dirichlet data provided
+  vector<bool> zeroDirichletData;     // Fully explicit and every Dirichlet entry of the set a literal 0: the projection is the zero vector
   vector<bool> scalarInitialData;     // True if scalar initial conditions exist
+  vector<bool> zeroInitialData;       // Fully explicit and every initial entry of the set a literal 0: the L2 projection is the zero vector
   vector<bool> have_initial_conditions;      // Per-physics-set initial condition flags
   vector<bool> have_static_Dirichlet_data;   // Per-set static Dirichlet data flags
   
@@ -672,6 +709,7 @@ public:
   vector<Teuchos::RCP<LA_MultiVector>> diagMass;       // Diagonal mass matrices per set
   vector<matrix_RCP> explicitMass;                     // Explicit mass matrices
   vector<Kokkos::View<bool*,LA_device> > explicitFixedDOF; // Fixed DOF flags on the owned map per set
+  vector<bool> explicitPrevIsStage;  // One-stage step whose fixed values setDirichlet only rewrites: the previous-step data equal the stage data
   vector<GO> explicitNumFixedDOF;                          // Global number of fixed DOFs per set
   vector<ExplicitMassInverse> explicitMassInv;             // Mass inverse per set, set by setupExplicitSplit
   vector<vector<vector_RCP> > explicitChebWork;            // Chebyshev workspace per set: d, q, then their overlapped copies
@@ -698,7 +736,9 @@ public:
   vector<vector_RCP> res_over;           // Overlapped residuals
   vector<vector_RCP> du;                 // Newton increment
   vector<vector_RCP> du_over;            // Overlapped Newton increment
+  vector<bool> owned_view;               // res is the owned rows of res_over, so its export skips that copy
   vector<vector_RCP> nl_res, nl_res_over, nl_du, nl_du_over; // Forward Newton work vectors per set, kept across calls
+  vector<vector_RCP> adj_res, adj_res_over, adj_du, adj_du_over, adj_prod, adj_phi_owned; // The same for the adjoint
   vector<vector_RCP> restart_solution;   // Stored restart state
   vector<vector_RCP> restart_adjoint_solution; // Stored restart adjoint
 

@@ -1,0 +1,27 @@
+%YAML 1.1
+---
+# Guard deck: input_adfree.yaml with a regularization that is neither l2reg nor curlreg; the run must stop with the AD-free adjoint's message.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: ../checkpointing/input_grad.yaml
+  Physics input file: ../checkpointing/input_grad.yaml
+  Discretization input file: ../checkpointing/input_grad.yaml
+  Parameters input file: ../checkpointing/input_grad.yaml
+  Functions input file: ../checkpointing/input_grad.yaml
+  Solver input file: ../checkpointing/input_grad.yaml
+  Analysis input file: ../checkpointing/input_grad.yaml
+  Postprocess input file: ../checkpointing/input_grad.yaml
+  Solver:
+    AD-free adjoint: true
+  Analysis:
+    gradient storage file: grad_guard
+  Postprocess:
+    Objective functions:
+      RegObj:
+        Regularization functions:
+          myreg:
+            type: integrated
+            location: volume
+            function: '0.5*(ctrl_current[x]*ctrl_current[x])'
+            weight: 1.0
+...

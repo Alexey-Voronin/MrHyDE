@@ -1,0 +1,24 @@
+%YAML 1.1
+---
+# input_window_ad.yaml with 'AD-free adjoint: true': the window gives each record a factor 0 or 1.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: ../checkpointing/input_grad.yaml
+  Physics input file: ../checkpointing/input_grad.yaml
+  Discretization input file: ../checkpointing/input_grad.yaml
+  Parameters input file: ../checkpointing/input_grad.yaml
+  Functions input file: ../checkpointing/input_grad.yaml
+  Solver input file: ../checkpointing/input_grad.yaml
+  Analysis input file: ../checkpointing/input_grad.yaml
+  Postprocess input file: ../checkpointing/input_grad.yaml
+  # the [ADFREE-*] lines of the AD-free adjoint
+  verbosity: 5
+  Solver:
+    AD-free adjoint: true
+  Analysis:
+    gradient storage file: grad_window_adfree
+  Postprocess:
+    Objective functions:
+      EM Energy:
+        function: '(t>1.0e-13)*(0.5*permittivity*(E[x]*E[x]+E[y]*E[y]+E[z]*E[z]) + 0.5/permeability*(B[x]*B[x]+B[y]*B[y]+B[z]*B[z]))'
+...

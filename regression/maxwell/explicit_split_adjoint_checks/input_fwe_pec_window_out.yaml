@@ -1,0 +1,29 @@
+%YAML 1.1
+---
+# fwe_pec_window writing its solution with an extra cell field. The report run after the optimization then
+# evaluates the objective at other record times, so the window is probed again; the run must finish.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: input_fwe_pec.yaml
+  Physics input file: input_fwe_pec.yaml
+  Discretization input file: input_fwe_pec.yaml
+  Parameters input file: input_fwe_pec.yaml
+  Functions input file: input_fwe_pec.yaml
+  Solver input file: input_fwe_pec.yaml
+  Analysis input file: input_fwe_pec.yaml
+  Postprocess input file: input_fwe_pec.yaml
+  Postprocess:
+    write solution: true
+    output file: window_out
+    Extra cell fields:
+      Jx: 'current x'
+    Objective functions:
+      EM Energy:
+        function: '(t>30.0e-15)*0.5*permittivity*(E[x]*E[x]+E[y]*E[y]+E[z]*E[z]) + 0.5/permeability*(B[x]*B[x]+B[y]*B[y]+B[z]*B[z])'
+      RegObj:
+        Regularization functions:
+          l2reg:
+            weight: 0.0
+          curlreg:
+            weight: 0.0
+...

@@ -1,0 +1,54 @@
+%YAML 1.1
+---
+# Guard deck: fwe_pec on an assembled mass with an implicit block-triangular RefMaxwell state solver and
+# 'reuse Jacobian: true'. Its exact-curl splits need two variables in one set, and each set of the explicit
+# split holds one; the run must stop at setup with that message.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: input_fwe_pec.yaml
+  Physics input file: input_fwe_pec.yaml
+  Discretization input file: input_fwe_pec.yaml
+  Parameters input file: input_fwe_pec.yaml
+  Functions input file: input_fwe_pec.yaml
+  Solver input file: input_fwe_pec.yaml
+  Analysis input file: input_fwe_pec.yaml
+  Postprocess input file: input_fwe_pec.yaml
+  Solver:
+    matrix free: false
+    sparse mass format: false
+    Belos solver: 'Block GMRES'
+    Flexible Gmres: true
+    use preconditioner: true
+    reuse preconditioner: true
+    right preconditioner: true
+    reuse Jacobian: true
+    reuse Jacobian across sweeps: true
+    preconditioner reuse type: full
+    preconditioner type: block triangular
+    Block Triangular Settings:
+      variable groups:
+        B: 'B'
+        E: 'E'
+      schur target: E
+      approximation type: exact-curl
+      triangle: full
+      B:
+        preconditioner: AMG
+        inner krylov solver: 'Block GMRES'
+        inner krylov max iters: 100
+        inner krylov tol: 1.0e-4
+        AMG Settings:
+          xml param file: ../../optimization/xml/pivot_jacobi.xml
+      E:
+        preconditioner: RefMaxwell
+        inner krylov solver: 'Block GMRES'
+        inner krylov max iters: 300
+        inner krylov tol: 1.0e-4
+        hgrad basis name: phi_aux
+        hcurl basis name: E
+        hgrad basis order: 1
+        hcurl basis order: 1
+        RefMaxwell Settings:
+          xml param file: ../../optimization/xml/refmaxwell_emin.xml
+          'filter SM': true
+...

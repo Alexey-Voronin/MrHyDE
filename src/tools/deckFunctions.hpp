@@ -8,6 +8,7 @@
 #define MRHYDE_DECK_FUNCTIONS_HPP
 
 #include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -60,6 +61,34 @@ namespace MrHyDE {
       }
     }
     return false;
+  }
+
+  // True when every string or number in plist, sublists included, is a literal 0; bools are flags and are skipped.
+  inline bool allLiteralZero(const Teuchos::ParameterList & plist) {
+    for (auto it = plist.begin(); it != plist.end(); ++it) {
+      const Teuchos::ParameterEntry & entry = plist.entry(it);
+      if (plist.isSublist(it->first)) {
+        if (!allLiteralZero(plist.sublist(it->first))) return false;
+      }
+      else if (entry.isType<std::string>()) {
+        const std::string s = entry.getValue<std::string>(nullptr);
+        char * end = nullptr;
+        const double value = std::strtod(s.c_str(), &end);
+        if (end == s.c_str() || value != 0.0) return false;
+        while (*end == ' ' || *end == '\t') ++end;
+        if (*end != '\0') return false;
+      }
+      else if (entry.isType<double>()) {
+        if (entry.getValue<double>(nullptr) != 0.0) return false;
+      }
+      else if (entry.isType<int>()) {
+        if (entry.getValue<int>(nullptr) != 0) return false;
+      }
+      else if (!entry.isType<bool>()) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // Per block, whether current x/y/z = curl(pname)[x/y/z]; any other use of pname in a current throws,

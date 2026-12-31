@@ -212,6 +212,8 @@ void ParameterManager<Node>::setControlMap(const Teuchos::RCP<const LA_Map> & ma
   }
   control_map = map;
   to_control = imp;
+  to_control_off = Teuchos::null;
+  to_control_part = Teuchos::null;
   off_control = Teuchos::rcp(new LA_MultiVector(param_owned_map, 1));
   off_control->putScalar(1.0);
   off_control->doExport(LA_MultiVector(control_map, 1), *to_control, Tpetra::INSERT);
@@ -239,14 +241,18 @@ void ParameterManager<Node>::toControl(const LA_MultiVector & full, LA_MultiVect
     ctrl.doImport(full, *to_control, Tpetra::INSERT);
     return;
   }
-  LA_MultiVector off(param_owned_map, full.getNumVectors(), false);
+  if (to_control_off.is_null() || to_control_off->getNumVectors() != full.getNumVectors()) {
+    to_control_off = Teuchos::rcp(new LA_MultiVector(param_owned_map, full.getNumVectors(), false));
+    to_control_part = Teuchos::rcp(new LA_MultiVector(control_map, full.getNumVectors(), false));
+  }
+  LA_MultiVector & off = *to_control_off;
   off.elementWiseMultiply(1.0, *off_control->getVector(0), full, 0.0);
   Teuchos::Array<typename LA_MultiVector::mag_type> nrm(full.getNumVectors());
   off.normInf(nrm());
   TEUCHOS_TEST_FOR_EXCEPTION(*std::max_element(nrm.begin(), nrm.end()) > 0.0, std::runtime_error,
     "the control acts outside the Riesz map's blocks; list every block where it acts in "
     << control_blocks_key << ".");
-  LA_MultiVector part(control_map, full.getNumVectors(), false);
+  LA_MultiVector & part = *to_control_part;
   part.doImport(full, *to_control, Tpetra::INSERT);
   ctrl.update(1.0, part, 1.0);
 }

@@ -176,6 +176,54 @@ Teuchos::RCP<Tpetra::CrsMatrix<ScalarT,LO,GO,Node> > LinearAlgebraInterface<Node
 // ========================================================================================
 
 template<class Node>
+void LinearAlgebraInterface<Node>::setParamStateMatrix(const size_t & set, const matrix_RCP & mat) {
+  if (context_param_state[set]->reuse_matrix) {
+    context_param_state[set]->matrix = mat;
+  }
+}
+
+// ========================================================================================
+// ========================================================================================
+
+template<class Node>
+Teuchos::RCP<Tpetra::CrsMatrix<ScalarT,LO,GO,Node> > LinearAlgebraInterface<Node>::withoutFlaggedRows(const matrix_RCP & A,
+                                                                                                    const vector_RCP & flags) {
+  if (flags.is_null()) {
+    return A;
+  }
+  auto fv = flags->getLocalViewDevice(Tpetra::Access::ReadOnly);
+  // Only rows of zeros go, on every rank or none (the copy's constructor is collective): a nonzero there must stay
+  // for the check that reads it (toControl for J_ps)
+  const auto lcl = A->getLocalMatrixDevice();
+  ScalarT largest = 0.0;
+  Kokkos::parallel_reduce("flagged rows nonzero", Kokkos::RangePolicy<typename Node::execution_space>(0, fv.extent(0)),
+                          KOKKOS_LAMBDA (const size_t i, ScalarT & m) {
+    if (fv(i,0) != 0.0) {
+      const auto row = lcl.row(i);
+      for (LO k = 0; k < row.length; ++k) {
+        m = Kokkos::max(m, Kokkos::abs(row.value(k)));
+      }
+    }
+  }, Kokkos::Max<ScalarT>(largest));
+  ScalarT global = 0.0;
+  Teuchos::reduceAll(*A->getComm(), Teuchos::REDUCE_MAX, 1, &largest, &global);
+  if (global > 0.0) {
+    return A;
+  }
+  Kokkos::View<bool*, typename Node::device_type::memory_space> flagged("flagged rows", fv.extent(0));
+  Kokkos::parallel_for("flagged rows", Kokkos::RangePolicy<typename Node::execution_space>(0, fv.extent(0)),
+                       KOKKOS_LAMBDA (const size_t i) {
+    flagged(i) = (fv(i,0) != 0.0);
+  });
+  return block_prec::detail::filterCopyCrs<Node>(*A, A->getRowMap(), A->getColMap(), A->getDomainMap(),
+                                                 A->getRangeMap(), block_prec::detail::KeepUnflaggedRows<Node>{flagged},
+                                                 block_prec::detail::KeepAllEntries());
+}
+
+// ========================================================================================
+// ========================================================================================
+
+template<class Node>
 Teuchos::RCP<Tpetra::CrsMatrix<ScalarT,LO,GO,Node> > LinearAlgebraInterface<Node>::getNewMatrix(const size_t & set, vector<size_t> & maxent) {
   Teuchos::TimeMonitor mattimer(*newmatrixtimer);
   matrix_RCP newmat = Teuchos::rcp(new LA_CrsMatrix(owned_map[set], maxent));

@@ -1,0 +1,25 @@
+%YAML 1.1
+---
+# flag with no regularization and the EM energy counted only after t = 30 fs, both parts. With the second-order
+# split the record at t_n holds B^{n-1}, so the window takes in B one step before E.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: input_flag.yaml
+  Physics input file: input_flag.yaml
+  Discretization input file: input_flag.yaml
+  Parameters input file: input_flag.yaml
+  Functions input file: input_flag.yaml
+  Solver input file: input_flag.yaml
+  Analysis input file: input_flag.yaml
+  Postprocess input file: input_flag.yaml
+  Postprocess:
+    Objective functions:
+      EM Energy:
+        function: '(t>30.0e-15)*(0.5*permittivity*(E[x]*E[x]+E[y]*E[y]+E[z]*E[z]) + 0.5/permeability*(B[x]*B[x]+B[y]*B[y]+B[z]*B[z]))'
+      RegObj:
+        Regularization functions:
+          l2reg:
+            weight: 0.0
+          curlreg:
+            weight: 0.0
+...

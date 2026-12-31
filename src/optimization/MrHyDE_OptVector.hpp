@@ -14,6 +14,7 @@
 
 #include "ROL_StdVector.hpp"
 #include "ROL_TpetraMultiVector.hpp"
+#include "Tpetra_Details_Random.hpp"
 #include "MatrixMarket_Tpetra.hpp"
 #include "param_riesz/MrHyDE_ParamRiesz.hpp"
 
@@ -1396,9 +1397,17 @@ public:
   ///////////////////////////////////////////////////
   
   void randomize(const ScalarT l = 0.0, const ScalarT u = 1.0) {
+    // As Tpetra's randomize, but from its host pool on every build, so a GPU build draws the numbers a CPU build does
+    using HostNodeExec = typename HostNode::execution_space;
+    using pool_type = Tpetra::Details::Static_Random_XorShift64_Pool<HostNodeExec>;
     for (size_t i=0; i<field_vec.size(); ++i) {
       if (field_vec[i] != ROL::nullPtr) {
-        field_vec[i]->randomize(l,u);
+        auto vec = field_vec[i]->getVector();
+        if (!pool_type::isSet()) {
+          pool_type::resetPool(vec->getMap()->getComm()->getRank());
+        }
+        auto vec_host = vec->getLocalViewHost(Tpetra::Access::OverwriteAll);
+        Kokkos::fill_random(HostNodeExec(), vec_host, pool_type::getPool(), l, u);
       }
     }
     for (size_t i=0; i<scalar_vec.size(); ++i) {

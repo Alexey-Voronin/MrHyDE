@@ -1210,16 +1210,14 @@ CompressedView<View_Sc3> AssemblyManager<Node>::getMass(const int & block, const
     tbasis = groups[block][grp]->basis;
   }
   else { // goes through this more than once, but really shouldn't be used much anyways
-    vector<View_Sc4> tmpbasis,tmpbasis_grad, tmpbasis_curl, tmpbasis_nodes;
-    vector<View_Sc3> tmpbasis_div;
-    disc->getPhysicalVolumetricBasis(groupData[block], groups[block][grp]->localElemID,
-                                    tmpbasis, tmpbasis_grad, tmpbasis_curl,
-                                    tmpbasis_div, tmpbasis_nodes);
+    // The mass reads only basis values; the values-only call makes the same transforms without the curl, div and node arrays
+    vector<View_Sc4> tmpbasis;
+    disc->getPhysicalVolumetricBasis(groupData[block], groups[block][grp]->localElemID, tmpbasis);
     for (size_t i=0; i<tmpbasis.size(); ++i) {
       tbasis.push_back(CompressedView<View_Sc4>(tmpbasis[i]));
     }
   }
-  
+
   for (size_type n=0; n<numDOF.extent(0); n++) {
     auto cbasis = tbasis[wkset[block]->usebasis[n]];
     string btype = wkset[block]->basis_types[wkset[block]->usebasis[n]];

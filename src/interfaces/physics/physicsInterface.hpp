@@ -246,7 +246,8 @@ public:
    * @return View_Sc2   2D array containing Dirichlet values for each IP.
    */
   View_Sc2 getDirichlet(const int & var, const int & set,
-                        const int & block, const std::string & sidename);
+                        const int & block, const std::string & sidename,
+                        const int & boundary_numElem);
 
   /**
    * @brief Retrieve vector-valued Dirichlet BC data for HCURL/HDIV variables.

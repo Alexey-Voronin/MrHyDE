@@ -49,6 +49,9 @@ INNER_ROW = re.compile(r"^\s+(\S+)\s+(\d+)\s+([0-9.]+)\s+(\d+)\s+(\d+)\s+(\d+)\s
 INNER_KEYS = ("solves", "its", "max", "unconverged", "cap")   # its: mean iterations per inner solve
 INNER_HISTORY = re.compile(r"\[InnerKrylov\] (forward|adjoint) sweep (\d+), solve (\d+), split (\S+), inner solve (\d+)$")
 EXPLICIT_MASS = re.compile(r"\[EXPLICIT-MASS\] Chebyshev mass inverse on set (\S+): .*degree (\d+)")
+# "Time = 1.81818e-12, Integrated quantities:  ENERGY_AIR = 1.67461e-41", one line per block and record
+IQ_LINE = re.compile(r"^Time = (\S+), Integrated quantities:(.*)$")
+IQ_PAIR = re.compile(r"(\S+) = (\S+)")
 PCG_ITER = re.compile(r"\*{7}\s+Iter: (\d+)")
 
 ITER_TOL_FLOOR = 2
@@ -117,6 +120,19 @@ def error_norms(lines):
         m = ERROR_NORM.search(line)
         if m:
             out.setdefault(m.group(1), []).append((float(m.group(3)), float(m.group(2))))
+    return out
+
+
+def timer_table(lines):
+    """{label: (MaxOverProcs time, its call count)} for every row of the TimeMonitor table."""
+    out = {}
+    for line in lines:
+        parts = re.split(r"\s{2,}", line.rstrip(), maxsplit=1)
+        if len(parts) != 2:
+            continue
+        v, c = VALUE.findall(parts[1]), CALLS.findall(parts[1])
+        if len(v) >= 3 and len(c) >= 3:
+            out[parts[0]] = (float(v[2]), int(float(c[2])))
     return out
 
 
@@ -198,6 +214,19 @@ def inner_krylov_history(lines):
     """Headers of an 'inner krylov history file': sweep, solve, split, and inner solve number."""
     return [{"sweep": (m.group(1), int(m.group(2))), "solve": int(m.group(3)), "split": m.group(4),
              "inner": int(m.group(5))} for m in map(INNER_HISTORY.search, lines) if m]
+
+
+def integrated_quantities(lines):
+    """[(t, {name: value})] per record in log order, the lines of one record time merged; each sweep starts again at 0."""
+    out = []
+    for line in lines:
+        m = IQ_LINE.match(line)
+        if m:
+            t = float(m.group(1))
+            if not out or out[-1][0] != t:
+                out.append((t, {}))
+            out[-1][1].update((k, float(v)) for k, v in IQ_PAIR.findall(m.group(2)))
+    return out
 
 
 def trust_region_rows(lines):

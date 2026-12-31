@@ -304,8 +304,8 @@ void SolverManager<Node>::checkExplicitAdjointOperators(const size_t numFwdSteps
         Bn_obj = linalg->getNewOverlappedVector(1);
         extractState(1, Bn_obj, n-1);
       }
-      postproc->addEnergyObjectiveGradState(0, En, deltat*eps, gE);
-      postproc->addEnergyObjectiveGradState(1, Bn_obj, deltat/mu, gB);
+      postproc->addEnergyObjectiveGradState(0, En, deltat*eps, gE, n);
+      postproc->addEnergyObjectiveGradState(1, Bn_obj, deltat/mu, gB, n);
       if (have_over) {
         linalg->exportVectorFromOverlappedReplace(0, Eo, En);
         linalg->exportVectorFromOverlappedReplace(1, Bo, Bn_obj);
@@ -507,8 +507,8 @@ void SolverManager<Node>::checkExplicitAdjointTangent(MrHyDE_OptVector & gradien
     extractState(1, B_n, explicit_split_second_order ? n : n+1);
     gE->putScalar(0.0);
     gB->putScalar(0.0);
-    postproc->addEnergyObjectiveGradState(0, E_n, wE(n+1)*eps, gE);
-    postproc->addEnergyObjectiveGradState(1, B_n, deltat/mu, gB);
+    postproc->addEnergyObjectiveGradState(0, E_n, wE(n+1)*eps, gE, n+1);
+    postproc->addEnergyObjectiveGradState(1, B_n, deltat/mu, gB, n+1);
     ScalarT jterm = dotp(gE, dE) + dotp(gB, explicit_split_second_order ? dB_prev : dB);
     dJ += jterm;
     dJabs += std::abs(jterm);
@@ -615,17 +615,15 @@ void SolverManager<Node>::checkExplicitCurl() {
 // ========================================================================================
 
 template<class Node>
-void SolverManager<Node>::checkExplicitForms() {
-  const bool adjoint = explicit_cfg.adjoint;
-  const bool print = Comm->getRank() == 0 && (verbosity >= 5 || explicit_cfg.operator_check);
-  const ScalarT eps = adjoint ? explicit_cfg.eps : this->explicitSplitConstant("permittivity");
-  const bool have_over = linalg->getHaveOverlapped();
-  vector_RCP E = linalg->getNewVector(0), Eo = linalg->getNewOverlappedVector(0);
-  vector_RCP B = linalg->getNewVector(1), Bo = linalg->getNewOverlappedVector(1);
+void SolverManager<Node>::explicitProbeStates(vector_RCP & E, vector_RCP & Eo, vector_RCP & B, vector_RCP & Bo) {
+  E = linalg->getNewVector(0);
+  Eo = linalg->getNewOverlappedVector(0);
+  B = linalg->getNewVector(1);
+  Bo = linalg->getNewOverlappedVector(1);
   hashFill(E, 1);
   hashFill(B, 2);
   this->zeroExplicitFixedDOFs(0, E);
-  if (have_over) {
+  if (linalg->getHaveOverlapped()) {
     linalg->importVectorToOverlapped(0, Eo, E);
     linalg->importVectorToOverlapped(1, Bo, B);
   }
@@ -633,6 +631,15 @@ void SolverManager<Node>::checkExplicitForms() {
     Eo->assign(*E);
     Bo->assign(*B);
   }
+}
+
+template<class Node>
+void SolverManager<Node>::checkExplicitForms() {
+  const bool adjoint = explicit_cfg.adjoint;
+  const bool print = Comm->getRank() == 0 && (verbosity >= 5 || explicit_cfg.operator_check);
+  const ScalarT eps = adjoint ? explicit_cfg.eps : this->explicitSplitConstant("permittivity");
+  vector_RCP E, Eo, B, Bo;
+  this->explicitProbeStates(E, Eo, B, Bo);
   vector_RCP d, d_over;
   if (adjoint) {
     d = linalg->getNewParamVector();
@@ -641,7 +648,9 @@ void SolverManager<Node>::checkExplicitForms() {
     d_over->putScalar(0.0);
     d_over->doImport(*d, *(linalg->param_importer), Tpetra::INSERT);
   }
-  string fail = postproc->checkExplicitForms(Eo, Bo, d_over, eps, explicit_cfg.mu, adjoint, print);
+  postproc->energy_coef[0].assign(blocknames.size(), eps);
+  postproc->energy_coef[1].assign(blocknames.size(), 1.0/explicit_cfg.mu);
+  string fail = postproc->checkExplicitForms(Eo, Bo, d_over, adjoint, print, initial_time);
   if (adjoint) {
     // <-(1/eps) F^T x, d> = <x, r_E^lin(0, 0; d)>: the sweep's control blocks see all of F
     assembler->updateStage(0, current_time, deltat);
@@ -680,21 +689,29 @@ void SolverManager<Node>::checkExplicitForms() {
     "E/B split, which requires:" + fail);
 }
 
+template<class Node>
+void SolverManager<Node>::checkExplicitTimeFactors(const size_t & steps) {
+  const bool adjoint = explicit_cfg.adjoint;
+  const bool print = Comm->getRank() == 0 && (verbosity >= 5 || explicit_cfg.operator_check);
+  const ScalarT eps = adjoint ? explicit_cfg.eps : this->explicitSplitConstant("permittivity");
+  vector_RCP E, Eo, B, Bo;
+  this->explicitProbeStates(E, Eo, B, Bo);
+  postproc->energy_coef[0].assign(blocknames.size(), eps);
+  postproc->energy_coef[1].assign(blocknames.size(), 1.0/explicit_cfg.mu);
+  string fail = postproc->explicitTimeFactors(Eo, Bo, adjoint, print, steps);
+  TEUCHOS_TEST_FOR_EXCEPTION(!fail.empty(), std::runtime_error,
+    "Error: with 'fully explicit: true', a gradient or Hessian-vector product uses the adjoint of the 3D Maxwell "
+    "E/B split, which requires:" + fail);
+}
+
 // ========================================================================================
 // src_gate check of explicitSplitAdjoint at one step time (see the declaration)
 // ========================================================================================
 
 template<class Node>
 void SolverManager<Node>::checkExplicitSourceGate(const ScalarT & t, vector_RCP & zero_E_gate, vector_RCP & zero_B_over) {
-  // Kept across calls: on a GPU each allocation fences the device
-  if (explicitGateRes.size() < 2) {
-    explicitGateRes.resize(2);
-  }
   for (size_t set=0; set<2; ++set) {
-    if (explicitGateRes[set].is_null()) {
-      explicitGateRes[set] = linalg->getNewVector(set);
-    }
-    vector_RCP r0 = explicitGateRes[set];
+    vector_RCP r0 = this->workVector(explicitGateRes, set, false);
     this->explicitLinearResidual(set, zero_E_gate, zero_B_over, r0);
     // Rows of fixed DOFs are left out: the mass solve drops them
     this->zeroExplicitFixedDOFs(set, r0);

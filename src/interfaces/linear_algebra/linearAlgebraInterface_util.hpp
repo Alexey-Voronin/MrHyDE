@@ -218,8 +218,11 @@ void LinearAlgebraInterface<Node>::resetParamJacobian() {
 
 template<class Node>
 void LinearAlgebraInterface<Node>::resetParamStateJacobian() {
+  // Kept when 'Parameter state linear solver' sets 'reuse Jacobian across sweeps', a promise that dR/dp never changes
   for (size_t set=0; set<context_param_state.size(); ++set) {
-    context_param_state[set]->reset();
+    if (!context_param_state[set]->reuse_across_sweeps) {
+      context_param_state[set]->reset();
+    }
   }
 }
 

@@ -1,0 +1,18 @@
+%YAML 1.1
+---
+# The gradient of input_ad.yaml with 'AD-free adjoint: true'; it must match the AD gradient to round-off.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: ../checkpointing/input_grad.yaml
+  Physics input file: ../checkpointing/input_grad.yaml
+  Discretization input file: ../checkpointing/input_grad.yaml
+  Parameters input file: ../checkpointing/input_grad.yaml
+  Functions input file: ../checkpointing/input_grad.yaml
+  Solver input file: ../checkpointing/input_grad.yaml
+  Analysis input file: ../checkpointing/input_grad.yaml
+  Postprocess input file: ../checkpointing/input_grad.yaml
+  Solver:
+    AD-free adjoint: true
+  Analysis:
+    gradient storage file: grad_adfree
+...

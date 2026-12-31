@@ -1,7 +1,7 @@
 %YAML 1.1
 ---
-# Guard deck: the EM energy switched on at t = 50 fs, a time window the explicit adjoint does not
-# see; the run must stop before its forward.
+# Guard deck: the EM energy times (1 + t/(100 fs)), a time factor that is neither 0 nor 1 at the records after
+# the first; the run must stop after its first forward run.
 ANONYMOUS:
   Mesh input file: input_fwe_pec.yaml
   Physics input file: input_fwe_pec.yaml
@@ -14,5 +14,5 @@ ANONYMOUS:
   Postprocess:
     Objective functions:
       EM Energy:
-        function: '(t>50.0e-15)*(0.5*permittivity*(E[x]*E[x]+E[y]*E[y]+E[z]*E[z]) + 0.5/permeability*(B[x]*B[x]+B[y]*B[y]+B[z]*B[z]))'
+        function: '(1.0+t/1.0e-13)*(0.5*permittivity*(E[x]*E[x]+E[y]*E[y]+E[z]*E[z]) + 0.5/permeability*(B[x]*B[x]+B[y]*B[y]+B[z]*B[z]))'
 ...

@@ -539,41 +539,13 @@ void Workset<EvalT>::resetSolutionFields() {
 ////////////////////////////////////////////////////////////////////////////////////
 
 template<>
-void Workset<ScalarT>::resetResidual() {
-  Teuchos::TimeMonitor resettimer(*worksetResetTimer);
-  
-  if (isInitialized) {
-    // Asynchronous memset in stream order (no fence); a team per element is bound by the GPU's block-launch rate
-    Kokkos::deep_copy(AssemblyExec(), res, 0.0);
-  }
-}
-
-template<>
 void Workset<ScalarT>::resetResidual(const int & numrows) {
   Teuchos::TimeMonitor resettimer(*worksetResetTimer);
   
   if (isInitialized) {
     size_t nrows = std::min((size_t)numrows, (size_t)res.extent(0));
+    // Asynchronous fill in stream order (no fence); a team per element is bound by the GPU's block-launch rate
     Kokkos::deep_copy(AssemblyExec(), subview(res, std::make_pair((size_t)0, nrows), ALL()), 0.0);
-  }
-}
-
-template<class EvalT>
-void Workset<EvalT>::resetResidual() {
-  Teuchos::TimeMonitor resettimer(*worksetResetTimer);
-  
-  if (isInitialized) {
-    size_t maxRes_ = maxRes;
-    ScalarT zero = 0.0;
-    auto res_ = res;
-    parallel_for("wkset reset res",
-                 TeamPolicy<AssemblyExec>(res.extent(0), Kokkos::AUTO),
-                 MRHYDE_LAMBDA (TeamPolicy<AssemblyExec>::member_type team ) {
-      int elem = team.league_rank();
-      for (size_type dof=team.team_rank(); dof<maxRes_; dof+=team.team_size() ) {
-        res_(elem,dof) = zero;
-      }
-    });
   }
 }
 
@@ -594,6 +566,11 @@ void Workset<EvalT>::resetResidual(const int & numrows) {
       }
     });
   }
+}
+
+template<class EvalT>
+void Workset<EvalT>::resetResidual() {
+  this->resetResidual((int)res.extent(0));
 }
 
 ////////////////////////////////////////////////////////////////////////////////////

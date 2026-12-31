@@ -136,14 +136,8 @@ void AssemblyManager<Node>::setJacobianConstraints(matrix_RCP & J, const vector<
       }
     }
     Kokkos::View<LO*,LA_device> prows("point DBC rows",rows.size()), pdiags("point DBC diagonals",rows.size());
-    auto prows_host = Kokkos::create_mirror_view(prows);
-    auto pdiags_host = Kokkos::create_mirror_view(pdiags);
-    for (size_t i=0; i<rows.size(); i++) {
-      prows_host(i) = rows[i];
-      pdiags_host(i) = diags[i];
-    }
-    Kokkos::deep_copy(prows,prows_host);
-    Kokkos::deep_copy(pdiags,pdiags_host);
+    Kokkos::deep_copy(prows, Kokkos::View<const LO*,HostMem,Kokkos::MemoryUnmanaged>(rows.data(), rows.size()));
+    Kokkos::deep_copy(pdiags, Kokkos::View<const LO*,HostMem,Kokkos::MemoryUnmanaged>(diags.data(), diags.size()));
     parallel_for("assembly point Dirichlet rows",
                  RangePolicy<LA_exec>(0,prows.extent(0)),
                  MRHYDE_LAMBDA (const size_t i ) {
@@ -198,8 +192,7 @@ void AssemblyManager<Node>::computeConstraintProjection(const size_t & set, vect
   //           Will take a fair bit of work to generalize to all cases
   
   auto localMatrix = mass->getLocalMatrixHost();
-  auto fixed_host = Kokkos::create_mirror_view(isFixedDOF[set]);
-  Kokkos::deep_copy(fixed_host, isFixedDOF[set]);
+  auto fixed_host = Kokkos::create_mirror_view_and_copy(HostMem(), isFixedDOF[set]);
   
   for (size_t block=0; block<boundary_groups.size(); ++block) {
     //wkset[block]->setTime(time);
@@ -338,7 +331,9 @@ View_Sc2 AssemblyManager<Node>::getDirichletBoundary(const int & block, const si
       auto off = Kokkos::subview(offsets,n,Kokkos::ALL());
       if (btype == "HGRAD" || btype == "HVOL" || btype == "HFACE"){
         // Get scalar Dirichlet data for HGRAD/HVOL/HFACE
-        auto dip = groupData[block]->physics->getDirichlet(n, set, groupData[block]->my_block, boundary_groups[block][grp]->sidename);
+        auto dip = groupData[block]->physics->getDirichlet(n, set, groupData[block]->my_block,
+                                                           boundary_groups[block][grp]->sidename,
+                                                           boundary_groups[block][grp]->numElem);
         parallel_for("bgroup fill Dirichlet",
                      RangePolicy<AssemblyExec>(0,cwts.extent(0)),
                      MRHYDE_LAMBDA (const int e ) {
@@ -351,7 +346,9 @@ View_Sc2 AssemblyManager<Node>::getDirichletBoundary(const int & block, const si
       }
       else if (btype == "HDIV"){
         // Get scalar Dirichlet data for HDIV (normal component)
-        auto dip = groupData[block]->physics->getDirichlet(n, set, groupData[block]->my_block, boundary_groups[block][grp]->sidename);
+        auto dip = groupData[block]->physics->getDirichlet(n, set, groupData[block]->my_block,
+                                                           boundary_groups[block][grp]->sidename,
+                                                           boundary_groups[block][grp]->numElem);
         
         View_Sc2 nx, ny, nz;
         nx = cnormals[0];

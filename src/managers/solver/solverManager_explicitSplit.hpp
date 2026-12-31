@@ -17,7 +17,6 @@ bool SolverManager<Node>::applyExplicitMassInverse(const size_t & set, vector_RC
   assembler->updatePhysicsSet(set);
 
   ScalarT wt = deltat*butcher_b[set](stage);
-  x->putScalar(0.0);
 
   // The mass solve keeps fixed DOFs only if rhs is zero there, but a rank that ghosts a fixed DOF without
   // owning its boundary side does not flag it, and the export sums its value in: P zeroes the owned fixed rows
@@ -29,6 +28,8 @@ bool SolverManager<Node>::applyExplicitMassInverse(const size_t & set, vector_RC
     this->chebyshevMassInverse(set, minv, wt, rhs, x);
     return true;
   }
+  // The Chebyshev start writes every entry of x; the other modes start from zero
+  x->putScalar(0.0);
 
   Teuchos::Array<typename Teuchos::ScalarTraits<ScalarT>::magnitudeType> rnorm(1);
   rhs->norm2(rnorm);
@@ -141,12 +142,12 @@ void SolverManager<Node>::explicitHalfStepB(vector_RCP & E_over, vector_RCP & B_
 // ========================================================================================
 
 template<class Node>
-void SolverManager<Node>::applyExplicitCurl(vector_RCP & E_over, vector_RCP & du, const ScalarT & wt) {
+void SolverManager<Node>::applyExplicitCurl(vector_RCP & E_over, vector_RCP & du, const ScalarT & wt, const ScalarT & beta) {
   Teuchos::TimeMonitor localtimer(*explicitcurltimer);
   if (!explicit_curl_checked) {
     this->checkExplicitCurl();
   }
-  explicitCurl->localApply(*E_over, *du, Teuchos::NO_TRANS, -wt, 0.0);
+  explicitCurl->localApply(*E_over, *du, Teuchos::NO_TRANS, -wt, beta);
 }
 
 // ========================================================================================
@@ -216,12 +217,6 @@ void SolverManager<Node>::explicitLinearResidual(const size_t & set, vector_RCP 
   else {
     pzero = params->getDiscretizedParamsOver();
   }
-  if (explicitLinRes.size() <= set) {
-    explicitLinRes.resize(set+1);
-  }
-  if (explicitLinRes[set].is_null()) {
-    explicitLinRes[set] = linalg->getNewOverlappedVector(set);
-  }
 
   auto evalRes = [&](vector_RCP & u0, vector_RCP & u1, vector_RCP & pvec, vector_RCP & out) {
     vector<vector_RCP> lsol = {u0, u1};
@@ -229,7 +224,7 @@ void SolverManager<Node>::explicitLinearResidual(const size_t & set, vector_RCP 
     vector<vector_RCP> lstage = {lsol[set]};
     vector<vector_RCP> lprev = {lsol[set]};
     vector<vector_RCP> zero_vec;
-    vector_RCP res_over = explicitLinRes[set];
+    vector_RCP res_over = this->workVector(explicitLinRes, set, true);
     res_over->putScalar(0.0);
     matrix_RCP J_over;
     assembler->assembleRes(set, 0, lsol, lstage, lprev, zero_vec, zero_vec, zero_vec,
@@ -289,6 +284,7 @@ void SolverManager<Node>::explicitLinearResidual(const size_t & set, vector_RCP 
 // with the time weights w_0 = w_N = dt/2, w_n = dt otherwise (w alone is the objective weight), so dJ/dE^n = g_E(w_n E^n) and dJ/dB^n = [n<N] g_B(dt B^n). The
 // n = 0 terms hold E^0 and the stored B^0 = B(0) + (dt/2) M_B^{-1} r_B(E(0)) (explicitHalfStepB), which
 // depend on neither p nor a later state, so they and the half step add nothing to the sweep.
+// An objective that reads t multiplies each part of the record at t_n by its factor (0 or 1, explicitTimeFactors).
 // Backward sweep, n = N,...,1, with Ebar^{N+1} = Bbar^{N+1} = mu_E^{N+1} = 0:
 //   Bbar^n  = dJ/dB^n + Bbar^{n+1} - 1/(mu eps) r_B(mu_E^{n+1})          [= ... + 1/(mu eps) K^T mu_E]
 //   mu_B^n  = dt M_B^{-1} Bbar^n
@@ -324,6 +320,9 @@ void SolverManager<Node>::explicitSplitAdjoint(MrHyDE_OptVector & gradient) {
   if (!postproc->explicit_forms_checked) {
     this->checkExplicitForms();
   }
+  TEUCHOS_TEST_FOR_EXCEPTION(postproc->explicit_time_window && !postproc->explicit_factors_ready, std::runtime_error,
+                             "Error: the explicit adjoint of an objective that reads t needs the time window found by a "
+                             "forward run that recorded the objectives ('Postprocess: compute objective: true').");
   // The forward builds M~_E on its first E solve; without it the sweep would use M_E
   TEUCHOS_TEST_FOR_EXCEPTION(averaged_loss && !averaged_loss_ready, std::runtime_error,
                              "Error: the explicit adjoint found the averaged loss on but its mass term not built.");
@@ -443,7 +442,7 @@ void SolverManager<Node>::explicitSplitAdjoint(MrHyDE_OptVector & gradient) {
     // (second-order split: B^n enters J at the record t_{n+1}, so B^N does not enter)
     Bbar->putScalar(0.0);
     if (!explicit_split_second_order || n < numFwdSteps) {
-      postproc->addEnergyObjectiveGradState(1, B_n, deltat/mu, Bbar);
+      postproc->addEnergyObjectiveGradState(1, B_n, deltat/mu, Bbar, explicit_split_second_order ? n+1 : n);
     }
     Bbar->update(1.0, *Bbar_next, 1.0);
     this->explicitLinearResidual(1, muE_next_over, zero_B_over, resB);
@@ -460,7 +459,7 @@ void SolverManager<Node>::explicitSplitAdjoint(MrHyDE_OptVector & gradient) {
 
     // Ebar^n = dJ/dE^n + Ebar^{n+1} + r_E^lin(mu_E^{n+1}, -mu eps mu_B^n)
     Ebar->putScalar(0.0);
-    postproc->addEnergyObjectiveGradState(0, E_n, wE(n)*eps, Ebar);
+    postproc->addEnergyObjectiveGradState(0, E_n, wE(n)*eps, Ebar, n);
     Ebar->update(1.0, *Ebar_next, 1.0);
     this->explicitLinearResidual(0, muE_next_over, curl ? zero_B_over : muB_over, resE);
     Ebar->update(1.0, *resE, 1.0);

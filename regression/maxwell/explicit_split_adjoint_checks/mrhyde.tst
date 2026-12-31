@@ -17,7 +17,7 @@ def sh(cmd):
 desc = ''' AD-free adjoint of the fully explicit E/B split (3D Maxwell, 9-block z-slab on
 4 ranks, HCURL control in two blocks, absorbing sigma at both ends, EM-energy objective
 plus L2 and curl regularization, 25 steps; a current pulse in the middle block, multiplied
-by src_gate). Fifteen decks:
+by src_gate). Twenty decks:
   flag         explicit split second order: true, PEC z ends
   fwe_pec      first-order split, PEC z ends
   fwe_natural  first-order split, no Dirichlet condition
@@ -44,10 +44,23 @@ by src_gate). Fifteen decks:
   flag_curl    flag with 'exact B update: true', half step included
   fwe_pec_curlcheb
                fwe_pec_curl with the Chebyshev mass inverse at 'linear TOL: 1.0e-7'
+  fwe_pec_lanczos
+               fwe_pec on tetrahedra with 'Chebyshev interval: Lanczos': the Chebyshev
+               interval of each set from 40 CG-Lanczos steps, within the element bounds
   fwe_pec_helper
                fwe_pec with the EM energy as two helper functions, 'eE + eB'
+  fwe_pec_window
+               fwe_pec_noreg with the E part of the EM energy counted only after t = 30 fs
+  flag_window  flag with both regularization weights 0 and the EM energy counted only after
+               t = 30 fs
+  fwe_pec_zeroname
+               fwe_pec with an 'EM Energy' of function 0 and weight 0 on eblock-0_0_3
+  fwe_pec_window_out
+               fwe_pec_window writing its solution with an extra cell field: the report
+               run after ROL evaluates the objective at other record times and must finish
 Each must pass, at round-off:
-  [GRAD-CHECK] (central differences)       best rel_err <= 1e-8 (fwe_pec_noreg: 1e-11)
+  [GRAD-CHECK] (central differences)       best rel_err <= 1e-8 (fwe_pec_noreg and the window
+                                           decks: 1e-11)
                                            at a step h > 0
   [HV-ZERO]                                || H*0 || == 0
   [HV-BILINEARITY], [SECANT-IDENTITY]      relative <= 1e-12
@@ -59,18 +72,30 @@ Each must pass, at round-off:
                                            zero state and control vanished at every step
   [EXPLICIT-MASS] degree per set as listed in DEGREES, and every
   [EXPLICIT-MASS-CHECK] residual at most its printed bound (Chebyshev decks)
+  [EXPLICIT-MASS] Lanczos line per set with a lower degree than the element bounds give,
+  and its measured error at most its bound (Lanczos decks)
   [EXPLICIT-CURL] printed once, C_h with 1744 entries, 436 B and 440 E DOFs, probe
   <= 1e-12; forward |dE|, |dB| and the objective check within 1e-9 of the deck without
   the flag (exact B update decks)
   [EXPLICIT-FORMS] one line for the objective (E part and B part energy), one per
-  regularization (none for fwe_pec_noreg) and one for the control transpose, each
+  regularization (none for fwe_pec_noreg and the window decks) and one for the control
+  transpose, each
   rel diff <= 1e-12
-  every check line of fwe_pec_helper identical to fwe_pec
+  [EXPLICIT-WINDOW] printed once (fwe_pec_window, flag_window; at least once for
+  fwe_pec_window_out): the E part energy at some records and
+  zero at the others, the B part energy at every record (fwe_pec_window) or at as many as
+  E (flag_window), worst rel diff <= 1e-12
+  every check line of fwe_pec_helper and fwe_pec_zeroname identical to fwe_pec
 Two forward runs of flag check the end terms of the second-order split: flag_fwd, and
 flag_fwd_split with the EM energy as an 'E part' and a 'B part' objective. The probe
 must find the E part of 'E part' energy and that of 'B part' zero, and the J of the two
-must agree to 1e-11 (the objective file holds 12 digits).
-Twenty-one guard decks are fwe_pec with one input the explicit adjoint cannot handle; each
+must agree to 1e-11 (the objective file holds 12 digits). Three forward runs of flag_window check its
+window: flag_window_fwd and flag_window_fa (forward+adjoint, which classifies the objective as the
+adjoint does) must both print the window line and agree in J to 1e-11, and flag_window_wfreq,
+recording every fifth step, must finish with the line that keeps the rectangle rule on E.
+fwe_pec_lanczos_deg1 (fwe_pec_lanczos at Chebyshev degree 1 with the averaged loss on an assembled
+mass, the operator check off) must finish with [GRAD-CHECK] best rel_err <= 1e-8.
+Twenty-three guard decks are fwe_pec with one input the explicit adjoint cannot handle; each
 must exit nonzero within 300 s and print its message:
   guard_srcgate    the source not multiplied by src_gate
   guard_objective  an integrated-response objective
@@ -91,13 +116,17 @@ must exit nonzero within 300 s and print its message:
   guard_curlleap   'exact B update' with 'use leap frog: true' on B
   guard_curlmassw  'exact B update' with B mass weight 2 (the probe stops the run)
   guard_objfunc    an objective with the E[x] term of the EM energy only
-  guard_objtime    the EM energy switched on at t = 50 fs
+  guard_objtime    the EM energy times 1 + t/(100 fs), a time factor neither 0 nor 1
   guard_objdeg     the EM energy plus a quartic term in E[x]
   guard_regfunc    an l2reg with the x component only
   guard_ctrlalias  the control current of eblock-0_0_5 through helper functions
   guard_ctrlhelper the control current of eblock-0_0_3 and eblock-0_0_5 through helper
                    functions
   guard_wfreq      'write frequency: 5' in Postprocess
+  guard_blocktri   an implicit block-triangular RefMaxwell state solver with 'reuse Jacobian:
+                   true' on an assembled mass (exact-curl needs two variables in one set)
+  guard_blocktri_mf
+                   the same solver on the matrix-free mass
 The objective is quadratic in the control, so the secant identity checks hessVec
 exactly; the finite-difference Hessian-vector table and the Hessian symmetry check are
 left to the longer version of this test in
@@ -205,6 +234,35 @@ def cheb_checks(name, text):
     fails.append('[EXPLICIT-MASS-CHECK] lines for %s, expected %s' % (sorted(seen), sorted(DEGREES[name])))
   return fails
 
+LANCZOS = {'fwe_pec_lanczos': ('Eeqn', 'Beqn')}
+ELEMENT_LINE = re.compile(r'\[EXPLICIT-MASS\] Chebyshev mass inverse on set (\w+): .* elements \(within 10% of an end\), '
+                          r'degree (\d+)')
+LANCZOS_LINE = re.compile(r'\[EXPLICIT-MASS\] Chebyshev mass inverse on set (\w+): .* Lanczos steps .*degree (\d+) '
+                          r'\(\d+ mass applies\), relative error <= ' + NUM + r' if the interval holds the spectrum, ' +
+                          NUM + r' measured')
+
+def lanczos_checks(name, text):
+  """Lanczos decks: per set a lower degree than the element bounds, the measured error and every
+  [EXPLICIT-MASS-CHECK] residual within its bound."""
+  fails = []
+  elem = {m.group(1): int(m.group(2)) for m in ELEMENT_LINE.finditer(text)}
+  lanc = {m.group(1): (int(m.group(2)), fl(m.group(3)), fl(m.group(4))) for m in LANCZOS_LINE.finditer(text)}
+  if set(lanc) != set(LANCZOS[name]):
+    fails.append('Lanczos lines for %s, expected %s' % (sorted(lanc), sorted(LANCZOS[name])))
+  for s, (k, bound, measured) in sorted(lanc.items()):
+    if not k < elem.get(s, 0):
+      fails.append('set %s: degree %d from Lanczos, %s from the element bounds' % (s, k, elem.get(s)))
+    if not measured <= bound:
+      fails.append('set %s: measured error %s > bound %s' % (s, measured, bound))
+  seen = set()
+  for m in re.finditer(r'\[EXPLICIT-MASS-CHECK\] set (\w+): .* = ' + NUM + r'\s+bound ' + NUM, text):
+    seen.add(m.group(1))
+    if not fl(m.group(2)) <= fl(m.group(3))*(1 + 1e-6):
+      fails.append('mass check %s: %s > bound %s' % (m.group(1), m.group(2), m.group(3)))
+  if seen != set(LANCZOS[name]):
+    fails.append('[EXPLICIT-MASS-CHECK] lines for %s, expected %s' % (sorted(seen), sorted(LANCZOS[name])))
+  return fails
+
 CURL_LINE = re.compile(r'\[EXPLICIT-CURL\] exact B update: C_h has (\d+) entries for (\d+) B and (\d+) E DOFs; '
                        r'\|r_B \+ M_B C_h E\| / \|r_B\| = ' + NUM)
 FWD = re.compile(r'\[EXPLICIT-ADJOINT-CHECK\] (?:forward E step .*\|dE\| = |forward B step .*\|dB\| = |objective grad : )' + NUM)
@@ -234,7 +292,7 @@ def curl_checks(name, text):
   return fails
 
 CHECK = re.compile(r'^\[|^ +-?[0-9]\.[0-9]+e[-+][0-9]+ +(-?[0-9]|nan)')
-SAME_AS = {'fwe_pec_helper': 'fwe_pec'}
+SAME_AS = {'fwe_pec_helper': 'fwe_pec', 'fwe_pec_zeroname': 'fwe_pec'}
 
 def same_checks(name, text):
   """Every check line identical to the reference deck's."""
@@ -245,22 +303,48 @@ def same_checks(name, text):
                                                     abs(len(chk) - len(ref)), SAME_AS[name])]
   return []
 
-GRAD_TOL = {'fwe_pec_noreg': 1e-11}
-NREG = {'fwe_pec_noreg': 0}
-sh('rm -f riesz.mm obj_flag_fwd.dat obj_flag_fwd_split.dat')
+WINDOW = {'fwe_pec_window': 'E', 'flag_window': 'EB'}
+WINDOW_E = re.compile(r"\[EXPLICIT-WINDOW\] objective 'EM Energy': E part energy at (\d+) of (\d+) records")
+WINDOW_LINE = re.compile(r"\[EXPLICIT-WINDOW\] objective 'EM Energy': E part energy at (\d+) of (\d+) records, zero at "
+                         r"the rest; B part energy at (\d+) of (\d+) records, zero at the rest; worst rel diff " + NUM)
+
+def window_checks(name, text):
+  """Window decks: one [EXPLICIT-WINDOW] line, E on at some records only, B at all of them or where E is."""
+  lines = WINDOW_LINE.findall(text)
+  if len(lines) != 1 or text.count('[EXPLICIT-WINDOW]') != 1:
+    return ['%d [EXPLICIT-WINDOW] lines, expected 1' % text.count('[EXPLICIT-WINDOW]')]
+  e, n, b, nb = [int(v) for v in lines[0][:4]]
+  want_b = n if WINDOW[name] == 'E' else e
+  fails = []
+  if not (0 < e < n and nb == n and b == want_b):
+    fails.append('window: E at %d of %d records, B at %d of %d; expected 0 < E < %d and B at %d' % (e, n, b, nb, n, want_b))
+  if not fl(lines[0][4]) <= 1e-12:
+    fails.append('window worst rel diff %s > 1e-12' % lines[0][4])
+  return fails
+
+GRAD_TOL = {'fwe_pec_noreg': 1e-11, 'fwe_pec_window': 1e-11, 'flag_window': 1e-11, 'fwe_pec_window_out': 1e-11}
+NREG = {'fwe_pec_noreg': 0, 'fwe_pec_window': 0, 'flag_window': 0, 'fwe_pec_window_out': 0}
+sh('rm -f riesz.mm obj_flag_fwd.dat obj_flag_fwd_split.dat obj_flag_window_*.dat window_out*')
 for name in ('flag', 'fwe_pec', 'fwe_natural', 'fwe_pec_rows', 'fwe_pec_rows_wide',
              'fwe_pec_toplevel', 'fwe_pec_p', 'fwe_pec_noreg', 'fwe_pec_lumped', 'fwe_pec_cheb', 'flag_cheb4',
-             'fwe_pec_curl', 'flag_curl', 'fwe_pec_curlcheb', 'fwe_pec_helper'):
+             'fwe_pec_curl', 'flag_curl', 'fwe_pec_curlcheb', 'fwe_pec_helper', 'fwe_pec_lanczos',
+             'fwe_pec_window', 'flag_window', 'fwe_pec_zeroname', 'fwe_pec_window_out'):
   log = 'mrhyde_%s.log' % name
   rc = sh('mpiexec -n 4 ../../mrhyde input_%s.yaml > %s 2>&1' % (name, log))
   text = open(log, errors='replace').read()
   fails, info = bar(text, GRAD_TOL.get(name, 1e-8), NREG.get(name, 2))
   if name in DEGREES:
     fails += cheb_checks(name, text)
+  if name in LANCZOS:
+    fails += lanczos_checks(name, text)
   if name in CURL_REF:
     fails += curl_checks(name, text)
   if name in SAME_AS:
     fails += same_checks(name, text)
+  if name in WINDOW:
+    fails += window_checks(name, text)
+  if name == 'fwe_pec_window_out' and not WINDOW_E.findall(text):
+    fails.append('no [EXPLICIT-WINDOW] line')
   if rc != 0:
     fails.insert(0, 'exit %d' % rc)
   print('%s  %-12s %s' % ('pass' if not fails else 'FAIL', name,
@@ -300,6 +384,42 @@ for name in ('flag_fwd', 'flag_fwd_split'):
   if fails:
     status += 1
 
+WJ = {}
+for name in ('flag_window_fwd', 'flag_window_fa'):
+  log = 'mrhyde_%s.log' % name
+  rc = sh('mpiexec -n 4 ../../mrhyde input_%s.yaml > %s 2>&1' % (name, log))
+  text = open(log, errors='replace').read()
+  fails = [] if rc == 0 else ['exit %d' % rc]
+  w = WINDOW_E.findall(text)
+  if len(w) != 1 or not 0 < int(w[0][0]) < int(w[0][1]):
+    fails.append('[EXPLICIT-WINDOW] E parts %s, expected one line with E on at some records only' % w)
+  WJ[name] = fl(open('obj_%s.dat' % name).read()) if os.path.exists('obj_%s.dat' % name) else float('nan')
+  if name == 'flag_window_fa' and not (WJ['flag_window_fwd'] != 0 and
+                                      abs(WJ[name] - WJ['flag_window_fwd']) <= 1e-11 * abs(WJ['flag_window_fwd'])):
+    fails.append('J = %.12e, flag_window_fwd J = %.12e' % (WJ[name], WJ['flag_window_fwd']))
+  print('%s  %-15s J %.12e' % ('pass' if not fails else 'FAIL', name, WJ[name]))
+  for f in fails:
+    print('      ' + f)
+  if fails:
+    status += 1
+
+log = 'mrhyde_flag_window_wfreq.log'
+rc = sh('mpiexec -n 4 ../../mrhyde input_flag_window_wfreq.yaml > %s 2>&1' % log)
+m = re.findall(r"\[EXPLICIT-WINDOW\] objective 'EM Energy': (\d+) records for (\d+) steps, rectangle rule on E",
+               open(log, errors='replace').read())
+ok = rc == 0 and len(m) == 1 and int(m[0][0]) != int(m[0][1]) + 1
+print('%s  flag_window_wfreq: exit %d, records %s' % ('pass' if ok else 'FAIL', rc, m))
+if not ok:
+  status += 1
+
+log = 'mrhyde_fwe_pec_lanczos_deg1.log'
+rc = sh('mpiexec -n 4 ../../mrhyde input_fwe_pec_lanczos_deg1.yaml > %s 2>&1' % log)
+m = re.search(r'\[GRAD-CHECK\] best rel_err = ' + NUM, open(log, errors='replace').read())
+ok = rc == 0 and m is not None and fl(m.group(1)) <= 1e-8
+print('%s  fwe_pec_lanczos_deg1: exit %d, GRAD-CHECK %s' % ('pass' if ok else 'FAIL', rc, m.group(1) if m else 'missing'))
+if not ok:
+  status += 1
+
 GUARDS = [
   ('guard_srcgate', 'with src_gate = 0 the residual of physics set Eeqn at zero state and control is not zero'),
   ('guard_objective', "type 'integrated control' (the EM energy) for every objective with a nonzero weight, "
@@ -325,7 +445,9 @@ GUARDS = [
   ('guard_objfunc', "the EM energy 0.5*permittivity*|E|^2 + 0.5/permeability*|B|^2 as the function of every objective "
                     "with a nonzero weight (the adjoint differentiates this form, not the function), but at a random "
                     "(E, B) 'EM Energy' differs from it by"),
-  ('guard_objtime', "objectives that read only E[x/y/z], B[x/y/z], x, y, z and constants, but 'EM Energy' reads 't'"),
+  ('guard_objtime', "an objective that reads t to be, at every recorded step, the EM energy or zero (a time window), "
+                    "but at t = 4e-15, where the record of t = 8e-15 evaluates its integrand, the E part of 'EM Energy' "
+                    "differs from the energy by"),
   ('guard_objdeg', "objectives at most quadratic in E and in B with no product of E and B, but 'EM Energy' has "
                    "degree 4 in E"),
   ('guard_regfunc', "l2reg = 0.5*|ctrl_current|^2 and curlreg = 0.5*|curl(ctrl_current)|^2 (the adjoint reads the "
@@ -335,6 +457,8 @@ GUARDS = [
   ('guard_ctrlhelper', "'current x/y/z' = curl(ctrl_current)[x/y/z] written in 'current x/y/z' itself on every control "
                        "block, but no block's 'current x/y/z' names ctrl_current"),
   ('guard_wfreq', "the objective recorded at every time step, but in Postprocess write frequency = 5"),
+  ('guard_blocktri', "'exact-curl' needs two splits: an H(div) pivot and an H(curl) Schur target."),
+  ('guard_blocktri_mf', "Auxiliary setup needs an assembled M1: disable sparse mass, lumping, matrix-free."),
 ]
 for name, msg in GUARDS:
   log = 'mrhyde_%s.log' % name
@@ -346,7 +470,7 @@ for name, msg in GUARDS:
     status += 1
 
 if its.opts.clean and not status:
-  status += its.call('rm -f mrhyde_*.log riesz.mm obj_flag_fwd.dat obj_flag_fwd_split.dat')
+  status += its.call('rm -f mrhyde_*.log riesz.mm obj_flag_fwd.dat obj_flag_fwd_split.dat obj_flag_window_*.dat window_out*')
 
 # ==============================================================================
 if status == 0: print('Success.')

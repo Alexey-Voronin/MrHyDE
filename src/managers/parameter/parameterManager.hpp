@@ -181,6 +181,9 @@ namespace MrHyDE {
     // ctrl = full's control rows, or ctrl += them for a gradient, which must vanish off those rows.
     void toControl(const LA_MultiVector & full, LA_MultiVector & ctrl, const bool add) const;
 
+    // 1 on the parameter rows outside control_map, which toControl requires to be zero; null when there are none
+    vector_RCP offControlRows() const { return off_control; }
+
     // Same, as a new vector on control_map; full itself when every row is a control row.
     vector_RCP toControl(const vector_RCP & full) const;
 
@@ -354,6 +357,7 @@ namespace MrHyDE {
 
     std::vector<vector_RCP> control_params;                    // Stored parameter slabs, on control_map; ROL sees these
     vector_RCP off_control;                                    // 1 on the rows outside control_map
+    mutable vector_RCP to_control_off, to_control_part;        // toControl's work vectors: on a GPU each allocation fences
     vector_RCP off_field;                                      // Initial field on the rows outside control_map; null when it is 0 there
     vector_RCP param_slab, param_slab_over;                    // One slab on every owned / overlapped row
     vector_RCP param_dot_over;                                 // Zero parameter time derivative; nothing reads it

@@ -1,0 +1,25 @@
+%YAML 1.1
+---
+# fwe_pec with no regularization and the E part of the EM energy counted only after t = 30 fs, a time window on
+# one part of the objective. The record at t_n evaluates its integrand at the last stage time, t_{n-1} here.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: input_fwe_pec.yaml
+  Physics input file: input_fwe_pec.yaml
+  Discretization input file: input_fwe_pec.yaml
+  Parameters input file: input_fwe_pec.yaml
+  Functions input file: input_fwe_pec.yaml
+  Solver input file: input_fwe_pec.yaml
+  Analysis input file: input_fwe_pec.yaml
+  Postprocess input file: input_fwe_pec.yaml
+  Postprocess:
+    Objective functions:
+      EM Energy:
+        function: '(t>30.0e-15)*0.5*permittivity*(E[x]*E[x]+E[y]*E[y]+E[z]*E[z]) + 0.5/permeability*(B[x]*B[x]+B[y]*B[y]+B[z]*B[z])'
+      RegObj:
+        Regularization functions:
+          l2reg:
+            weight: 0.0
+          curlreg:
+            weight: 0.0
+...

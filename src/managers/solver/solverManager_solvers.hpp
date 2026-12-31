@@ -168,8 +168,12 @@ void SolverManager<Node>::transientSolver(vector<vector_RCP> & initial,
     if (fully_explicit && (explicit_cfg.adjoint || end_terms) && !postproc->explicit_forms_checked) {
       this->checkExplicitForms();
     }
+    const bool adfree = this->adFreeAdjointActive();
+    if (adfree && !postproc->explicit_forms_checked) {
+      this->checkAdFreeAdjoint();
+    }
     if (end_terms) {
-      postproc->addEnergyEndTerm(0, sol[0], 0.5*deltat*eps_end);
+      postproc->addEnergyEndTerm(0, sol[0], 0.5*deltat*eps_end, 0);
     }
     
     vector<vector<vector_RCP> > sol_prev;
@@ -244,8 +248,16 @@ void SolverManager<Node>::transientSolver(vector<vector_RCP> & initial,
     if (stepProg % postproc->write_frequency != 0 && postproc->write_solution) {
       postproc->writeSolution(sol_out, current_time);
     }
+    // The time window of an objective that reads t, probed again when this run's records saw other times
+    if (adfree && postproc->compute_objective && !postproc->is_incremental) {
+      this->checkAdFreeTimeFactors(stepProg);
+    }
+    else if (postproc->explicit_time_window && postproc->compute_objective && !postproc->is_incremental &&
+             (!postproc->explicit_factors_ready || postproc->explicitWindowTimesChanged(deltat))) {
+      this->checkExplicitTimeFactors(stepProg);
+    }
     if (end_terms) {
-      postproc->addEnergyEndTerm(0, sol[0], -0.5*deltat*eps_end);
+      postproc->addEnergyEndTerm(0, sol[0], -0.5*deltat*eps_end, stepProg);
     }
   }
   else if (fully_explicit) { // adjoint of the fully explicit E/B split (no AD)
@@ -306,7 +318,6 @@ void SolverManager<Node>::transientSolver(vector<vector_RCP> & initial,
 
     for (size_t timeiter = 0; timeiter<numFwdSteps; timeiter++) {
       size_t cindex = numFwdSteps-timeiter;
-      phi_prev[set] = linalg->getNewOverlappedVector(set);
       phi_prev[set]->update(1.0,*(phi[0]),0.0);
       if (Comm->getRank() == 0 && verbosity > 0) {
         cout << endl << endl << "*******************************************************" << endl;
@@ -418,30 +429,15 @@ int SolverManager<Node>::nonlinearSolver(const size_t & set, const size_t & stag
     current_du = du[set];
     current_du_over = du_over[set];
   }
-  else if (!is_adjoint) {
-    // Kept across calls: on a GPU each allocation fences the device (the adjoint adds into its residual, so it keeps new vectors)
-    if (nl_res.size() <= set) {
-      nl_res.resize(set+1);
-      nl_res_over.resize(set+1);
-      nl_du.resize(set+1);
-      nl_du_over.resize(set+1);
-    }
-    if (nl_res[set].is_null()) {
-      nl_res[set] = linalg->getNewVector(set);
-      nl_res_over[set] = linalg->getNewOverlappedVector(set);
-      nl_du[set] = linalg->getNewVector(set);
-      nl_du_over[set] = linalg->getNewOverlappedVector(set);
-    }
-    current_res = nl_res[set];
-    current_res_over = nl_res_over[set];
-    current_du = nl_du[set];
-    current_du_over = nl_du_over[set];
-  }
   else {
-    current_res = linalg->getNewVector(set);
-    current_res_over = linalg->getNewOverlappedVector(set);
-    current_du = linalg->getNewVector(set);
-    current_du_over = linalg->getNewOverlappedVector(set);
+    current_res = this->workVector(is_adjoint ? adj_res : nl_res, set, false);
+    current_res_over = this->workVector(is_adjoint ? adj_res_over : nl_res_over, set, true);
+    current_du = this->workVector(is_adjoint ? adj_du : nl_du, set, false);
+    current_du_over = this->workVector(is_adjoint ? adj_du_over : nl_du_over, set, true);
+    // The adjoint's right-hand side is summed into a zeroed residual
+    if (is_adjoint) {
+      current_res->putScalar(0.0);
+    }
   }
   
   while (proceed) {
@@ -497,7 +493,7 @@ int SolverManager<Node>::nonlinearSolver(const size_t & set, const size_t & stag
     
     // *********************** CHECK THE NORM OF THE RESIDUAL **************************
     
-    {
+    if (!is_adjoint) { // the adjoint sets its norms to 1 below
       Teuchos::TimeMonitor localtimer(*normLAtimer);
       current_res->normInf(resnorm);
     }
@@ -588,12 +584,17 @@ int SolverManager<Node>::nonlinearSolver(const size_t & set, const size_t & stag
         if (isTransient) {
           cdt = deltat;
         }
-        postproc->computeObjectiveGradState(set, sol[set], current_time+cdt, deltat, current_res);
+        if (postproc->adfree_adjoint) {
+          postproc->addImplicitEnergyGradState(sol[set], current_res);
+        }
+        else {
+          postproc->computeObjectiveGradState(set, sol[set], current_time+cdt, deltat, current_res);
+        }
         
         // We use a true adjoint residual, so we need to Jacobian^T times the current approximation
         
-        auto mvprod = linalg->getNewVector(set);
-        auto phi_owned = linalg->getNewVector(set);
+        // Kept across calls, also on the store_vectors path, which takes its other work vectors from res and du
+        vector_RCP mvprod = this->workVector(adj_prod, set, false), phi_owned = this->workVector(adj_phi_owned, set, false);
         linalg->exportVectorFromOverlappedReplace(set, phi_owned, phi_stage[set]);
         J->apply(*phi_owned,*mvprod);
         current_res->update(-1.0, *mvprod, 1.0);
@@ -620,10 +621,6 @@ int SolverManager<Node>::nonlinearSolver(const size_t & set, const size_t & stag
           
           // The next set of Jacobian vector products are calculated below once phi is updated
           
-        }
-        {
-          Teuchos::TimeMonitor localtimer(*normLAtimer);
-          current_res->normInf(resnorm);
         }
         
       }
@@ -693,8 +690,7 @@ int SolverManager<Node>::nonlinearSolver(const size_t & set, const size_t & stag
           
           for (size_t step=0; step<phi_prev.size(); ++step) {
           
-            auto mvprod = linalg->getNewVector(set);
-            auto phip_owned = linalg->getNewVector(set);
+            vector_RCP mvprod = adj_prod[set], phip_owned = adj_phi_owned[set];
             
             if (step == 0) {
               if (phi_stage.size() > 0) {
@@ -804,10 +800,6 @@ int SolverManager<Node>::explicitSolver(const size_t & set, const size_t & stage
 
   assembler->updatePhysicsSet(set);
   
-  if (usestrongDBCs) {
-    this->setDirichlet(set,sol_stage[stage]);
-  }
-  
   vector_RCP current_res, current_res_over;
   if (store_vectors) {
     current_res = res[set];
@@ -834,11 +826,16 @@ int SolverManager<Node>::explicitSolver(const size_t & set, const size_t & stage
 
     auto paramvec = params->getDiscretizedParamsOver();
     auto paramdot = params->getDiscretizedParamsDotOver();
-    assembler->assembleRes(set, stage, sol, sol_stage, sol_prev, phi, phi_stage, phi_prev,
+    // Passing the stage vector as the previous step lets the assembly copy the gathered stage data (performGather)
+    vector<vector_RCP> stage_as_prev;
+    if (set < explicitPrevIsStage.size() && explicitPrevIsStage[set]) {
+      stage_as_prev.push_back(sol_stage[stage]);
+    }
+    assembler->assembleRes(set, stage, sol, sol_stage, stage_as_prev.empty() ? sol_prev : stage_as_prev, phi, phi_stage, phi_prev,
                            paramvec, paramdot, current_res_over, J_over, isTransient, current_time, deltat);
 
     if (linalg->getHaveOverlapped()) {
-      linalg->exportVectorFromOverlapped(set, current_res, current_res_over);
+      linalg->exportVectorFromOverlapped(set, current_res, current_res_over, store_vectors && owned_view[set]);
     }
   }
 
@@ -849,7 +846,6 @@ int SolverManager<Node>::explicitSolver(const size_t & set, const size_t & stage
   vector_RCP current_du;
   if (store_vectors) {
     current_du = du[set];
-    current_du->putScalar(0.0);
   }
   else {
     current_du = linalg->getNewVector(set);
@@ -857,7 +853,15 @@ int SolverManager<Node>::explicitSolver(const size_t & set, const size_t & stage
 
   bool update = true;
   if (curl) {
-    this->applyExplicitCurl(sol[0], current_du, deltat*butcher_b[set](stage));
+    // GPU, one rank: B += -dt b C_h E in one product (beta = 1) instead of du and an update; CPU builds keep the
+    // separate update, whose rounding a fused multiply-add would change
+    if (Comm->getSize() == 1 && !on_host<LA_device>) {
+      this->applyExplicitCurl(sol[0], sol_stage[stage], deltat*butcher_b[set](stage), 1.0);
+      update = false;
+    }
+    else {
+      this->applyExplicitCurl(sol[0], current_du, deltat*butcher_b[set](stage));
+    }
   }
   else {
     update = this->applyExplicitMassInverse(set, current_res, current_du, stage);
@@ -935,16 +939,10 @@ void SolverManager<Node>::PCG(const size_t & set, matrix_RCP & J, vector_RCP & b
   
   vector_RCP p, q, r, z;
   if (store_vectors) {
-    if (p_pcg[set].is_null()) {
-      q_pcg[set] = linalg->getNewVector(set);
-      z_pcg[set] = linalg->getNewVector(set);
-      p_pcg[set] = linalg->getNewVector(set);
-      r_pcg[set] = linalg->getNewVector(set);
-    }
-    p = p_pcg[set];
-    q = q_pcg[set];
-    r = r_pcg[set];
-    z = z_pcg[set];
+    p = this->workVector(p_pcg, set, false);
+    q = this->workVector(q_pcg, set, false);
+    r = this->workVector(r_pcg, set, false);
+    z = this->workVector(z_pcg, set, false);
   }
   else {
     p = linalg->getNewVector(set);
@@ -1037,22 +1035,12 @@ void SolverManager<Node>::matrixFreePCG(const size_t & set, vector_RCP & b, vect
   
   vector_RCP p, q, r, z, p_over, q_over;
   if (store_vectors) {
-    if (p_pcg[set].is_null()) {
-      q_pcg[set] = linalg->getNewVector(set);
-      z_pcg[set] = linalg->getNewVector(set);
-      p_pcg[set] = linalg->getNewVector(set);
-      r_pcg[set] = linalg->getNewVector(set);
-      if (linalg->getHaveOverlapped()) {
-        q_pcg_over[set] = linalg->getNewOverlappedVector(set);
-        p_pcg_over[set] = linalg->getNewOverlappedVector(set);
-      }
-    }
-    p = p_pcg[set];
-    q = q_pcg[set];
-    r = r_pcg[set];
-    z = z_pcg[set];
-    p_over = linalg->getHaveOverlapped() ? p_pcg_over[set] : p;
-    q_over = linalg->getHaveOverlapped() ? q_pcg_over[set] : q;
+    p = this->workVector(p_pcg, set, false);
+    q = this->workVector(q_pcg, set, false);
+    r = this->workVector(r_pcg, set, false);
+    z = this->workVector(z_pcg, set, false);
+    p_over = linalg->getHaveOverlapped() ? this->workVector(p_pcg_over, set, true) : p;
+    q_over = linalg->getHaveOverlapped() ? this->workVector(q_pcg_over, set, true) : q;
   }
   else {
     p = linalg->getNewVector(set);
@@ -1100,17 +1088,7 @@ void SolverManager<Node>::matrixFreePCG(const size_t & set, vector_RCP & b, vect
   r->update(-one,*q,one);
   
   // Fixed DOFs: zero r and M*p there, so the iteration only sees M_II and x keeps its fixed values
-  auto fixed = explicitFixedDOF[set];
-  {
-    auto r_view = r->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
-    parallel_for("PCG mask res",
-                 RangePolicy<LA_exec>(0,r_view.extent(0)),
-                 MRHYDE_LAMBDA (const int k ) {
-      if (fixed(k)) {
-        r_view(k,0) = 0.0;
-      }
-    });
-  }
+  this->zeroExplicitFixedDOFs(set, r);
   
   r->norm2(rnorm);
   ScalarT r0 = rnorm[0];
@@ -1150,14 +1128,7 @@ void SolverManager<Node>::matrixFreePCG(const size_t & set, vector_RCP & b, vect
       if (linalg->getHaveOverlapped()) {
         linalg->exportVectorFromOverlapped(set, q, q_over);
       }
-      auto q_view = q->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
-      parallel_for("PCG mask Mp",
-                   RangePolicy<LA_exec>(0,q_view.extent(0)),
-                   MRHYDE_LAMBDA (const int k ) {
-        if (fixed(k)) {
-          q_view(k,0) = 0.0;
-        }
-      });
+      this->zeroExplicitFixedDOFs(set, q);
     }
     
     p->dot(*q,dotprod);

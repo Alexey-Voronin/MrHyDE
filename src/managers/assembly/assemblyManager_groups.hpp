@@ -219,8 +219,7 @@ void AssemblyManager<Node>::createGroups() {
           mesh->getSTKSideElements(blocknames[block], sideEntities, local_side_Ids, side_output);
           DRV sidenodes;
           mesh->getSTKElementVertices(side_output, blocknames[block], sidenodes);
-          auto sidenodes_host = Kokkos::create_mirror_view(sidenodes);
-          Kokkos::deep_copy(sidenodes_host, sidenodes);
+          auto sidenodes_host = Kokkos::create_mirror_view_and_copy(HostMem(), sidenodes);
           
           size_t numSideElem = local_side_Ids.size();
           size_t belemProg = 0;

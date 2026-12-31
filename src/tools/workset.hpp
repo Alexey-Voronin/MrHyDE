@@ -25,6 +25,23 @@ namespace MrHyDE {
     View_Sc2 sgnE, sgnB;                              // [key][tensor slot]: its sign
     View_Sc3 jinv, jdj;                               // [key](3,3): J^{-1} and J/det J
   };
+
+  // Set by assembleRes for one volume group on GPU builds: an E residual kernel may add its rows (negated, fixed DOFs
+  // skipped) into the global residual itself and set done, and the group's separate scatter is then skipped
+  struct DirectScatter {
+    bool allowed = false, done = false;
+    LIDView lids;                                                    // the group's LIDs of the current set
+    Kokkos::View<bool*,AssemblyDevice> fixed;                        // the set's fixed-DOF flags
+    Kokkos::View<ScalarT**,Kokkos::LayoutLeft,AssemblyDevice> res;   // the overlapped residual
+
+    KOKKOS_INLINE_FUNCTION
+    void add(const int elem, const int row, const ScalarT val) const {
+      const LO lid = lids(elem,row);
+      if (!fixed(lid)) {
+        Kokkos::atomic_add(&res(lid,0), -val);
+      }
+    }
+  };
   
   // =================================================================
   // =================================================================
@@ -535,6 +552,7 @@ namespace MrHyDE {
     size_t block, phase_block=0, localEID, globalEID;
     int geo_block = -1, geo_group = -1;  // group whose points the volume x, y and z hold; -1 if unknown
     TensorHexData tensor_hex;                                   // copied from the group data by updateWorkset
+    DirectScatter direct_scatter;
     
     vector<SolutionField<EvalT> > soln_fields, side_soln_fields, point_soln_fields;
     vector<ScalarField> scalar_fields, side_scalar_fields, point_scalar_fields;

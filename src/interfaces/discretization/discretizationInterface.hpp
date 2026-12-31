@@ -685,6 +685,11 @@ public:
    */
   void setDirichletData(const size_t & set, Teuchos::RCP<panzer::DOFManager> & DOF);
   
+  // The set's DOF manager kept by buildDOFManagers if it numbers only var, as one CG field on every block; else null
+  Teuchos::RCP<panzer::DOFManager> getSetDOFManager(const size_t & set, const string & var);
+
+  void releaseSetDOFManagers();
+
   //////////////////////////////////////////////////////////////////////////////////////////////
   //////////////////////////////////////////////////////////////////////////////////////////////
   
@@ -842,15 +847,6 @@ public:
    */
   Kokkos::View<string**,HostDevice> getVarBCs(const size_t & set, const size_t & block);
   
-  /**
-   * @brief Computes the relative difference between two data arrays.
-   *
-   * @param[in] data1 First dataset.
-   * @param[in] data2 Second dataset.
-   * @return ScalarT  Relative difference measure.
-   */
-  ScalarT computeRelativeDifference(DRV data1, DRV data2);
-  
   LO getNumPhaseDOFs(const int & set);
   
   vector<LO> getPhaseLIDs(const size_t & set, const size_t & pelem);
@@ -927,6 +923,7 @@ public:
   bool minimize_memory; /**< Whether to minimize memory footprint. */
   
   Teuchos::RCP<const panzer::DOFManager> phaseDOF;       // DOF manager for phase space discretization
+  std::vector<Teuchos::RCP<panzer::DOFManager>> set_dofs; // Kept only for 'Solver: exact B update', whose C_h uses the same numbering
   std::vector<Kokkos::View<const LO**, Kokkos::LayoutRight, PHX::Device>> phase_LIDs; // Local phase DOF indices
   
   ////////////////////////////////////////////////////////////////////////////////

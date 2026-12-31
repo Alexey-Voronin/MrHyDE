@@ -9,7 +9,7 @@ from parse_log import Results, timer_calls
 its = mrhyde_test_support(''' 'reuse Jacobian across sweeps' against the same deck without it, with direct and
 iterative solves: the LQ Maxwell checks (forward, adjoint and both incremental sweeps)
 must not move, the kept operators are built once, and a BDF order switch must refuse
-the kept Jacobian. ''')
+the kept Jacobian. With 'Parameter state linear solver' asking for it, dR/dp is kept too. ''')
 its.opts.verbose = True
 
 #TESTING active
@@ -22,7 +22,7 @@ status = 0
 # 'mass' adds 'print mass', whose setup leaves a mass matrix in the state context that must not be kept as the
 # Jacobian; 'amesos' passes 'Amesos2 Settings' through to KLU2.
 logs = {}
-for name in ('off', 'on', 'mass', 'amesos', 'iter_off', 'iter_on'):
+for name in ('off', 'on', 'mass', 'amesos', 'iter_off', 'iter_on', 'iter_param'):
   log = 'mrhyde_%s.log' % name
   status += its.call('mpiexec -n 3 ../../mrhyde input_%s.yaml >& %s' % (name, log))
   its.clean_log(log)   # advisory IOSS filter; its sed call returns nonzero on BSD
@@ -72,7 +72,7 @@ status += check_predicates('mrhyde_on.log', [
 
 # Every run factors or preconditions the same matrices, so a kept operator changes nothing. Jacobi draws no random
 # start vector, so kept and rebuilt iterative preconditioners agree too.
-for ref, name in (('off', 'on'), ('off', 'mass'), ('iter_off', 'iter_on')):
+for ref, name in (('off', 'on'), ('off', 'mass'), ('iter_off', 'iter_on'), ('iter_off', 'iter_param')):
   a, b = _exact_numbers(logs[ref]), _exact_numbers(logs[name])
   if len(a) != 32 or len(b) != 32:
     res.add(False, 'exact-path numbers of %s and %s: read %d and %d of 32' % (ref, name, len(a), len(b)))
@@ -86,9 +86,9 @@ res.add('== Amesos2_KLU2::solve_impl ==' in logs['amesos'], 'Amesos2 Settings re
 LABELS = ('Ifpack2::Relaxation::compute', 'Ifpack2::Relaxation::apply',
           'MrHyDE::SolverManager::forward()', 'MrHyDE::SolverManager::adjoint()',
           'MrHyDE::LinearAlgebraInterface::fillComplete*()')
-calls = dict((n, [timer_calls(logs[n].splitlines(), label) for label in LABELS]) for n in ('iter_off', 'iter_on'))
-if None in calls['iter_off'] + calls['iter_on']:
-  res.add(False, 'could not read %s from both iterative logs' % ', '.join(LABELS))
+calls = dict((n, [timer_calls(logs[n].splitlines(), label) for label in LABELS]) for n in ('iter_off', 'iter_on', 'iter_param'))
+if None in calls['iter_off'] + calls['iter_on'] + calls['iter_param']:
+  res.add(False, 'could not read %s from the iterative logs' % ', '.join(LABELS))
 else:
   build_off, apply_off, fwd_off, adj_off, fill_off = calls['iter_off']
   build_on, apply_on, fwd_on, adj_on, fill_on = calls['iter_on']
@@ -100,6 +100,10 @@ else:
   # A kept previous-step Jacobian is assembled once per run; rebuilt, it costs 3 fillComplete calls per adjoint sweep.
   res.add(fill_on < 3 * adj_on, 'fillComplete calls with the flag: %d, below 3 per adjoint sweep (%d), %d without'
           % (fill_on, 3 * adj_on, fill_off))
+  # A rebuilt dR/dp costs 2 fillComplete calls per adjoint sweep; kept, it is assembled once per run.
+  fill_param = calls['iter_param'][4]
+  res.add(fill_param < fill_on - adj_on, 'fillComplete calls with dR/dp kept: %d, below %d (%d with it rebuilt)'
+          % (fill_param, fill_on - adj_on, fill_on))
   # Teuchos prints call counts above 9999 to four significant digits.
   res.add(abs(apply_on - apply_off) <= 1.0e-3 * apply_off,
           'Jacobi applies: %d with the flag, %d without' % (apply_on, apply_off))

@@ -1,0 +1,19 @@
+%YAML 1.1
+---
+# fwe_pec on tetrahedra, where the element bounds are loose, with the Chebyshev interval from 'Chebyshev interval: Lanczos'.
+ANONYMOUS:
+  Mesh input file: input_fwe_pec.yaml
+  Physics input file: input_fwe_pec.yaml
+  Discretization input file: input_fwe_pec.yaml
+  Parameters input file: input_fwe_pec.yaml
+  Functions input file: input_fwe_pec.yaml
+  Solver input file: input_fwe_pec.yaml
+  Analysis input file: input_fwe_pec.yaml
+  Postprocess input file: input_fwe_pec.yaml
+  Mesh:
+    shape: tet
+  Solver:
+    mass inverse: Chebyshev
+    Chebyshev interval: Lanczos
+    use sparsifying mass quadrature: false
+...

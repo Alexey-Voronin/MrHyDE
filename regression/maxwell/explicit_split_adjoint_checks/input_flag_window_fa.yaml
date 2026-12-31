@@ -1,0 +1,29 @@
+%YAML 1.1
+---
+# flag_window_fwd as forward+adjoint, which classifies the objective for the adjoint: its J must equal
+# flag_window_fwd's.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: input_flag.yaml
+  Physics input file: input_flag.yaml
+  Discretization input file: input_flag.yaml
+  Parameters input file: input_flag.yaml
+  Functions input file: input_flag.yaml
+  Solver input file: input_flag.yaml
+  Analysis input file: input_flag.yaml
+  Postprocess input file: input_flag.yaml
+  Analysis:
+    analysis type: forward+adjoint
+  Postprocess:
+    write objective to file: true
+    objective storage file: obj_flag_window_fa
+    Objective functions:
+      EM Energy:
+        function: '(t>30.0e-15)*(0.5*permittivity*(E[x]*E[x]+E[y]*E[y]+E[z]*E[z]) + 0.5/permeability*(B[x]*B[x]+B[y]*B[y]+B[z]*B[z]))'
+      RegObj:
+        Regularization functions:
+          l2reg:
+            weight: 0.0
+          curlreg:
+            weight: 0.0
+...

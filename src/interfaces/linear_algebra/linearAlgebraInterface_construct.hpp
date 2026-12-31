@@ -121,6 +121,8 @@ comm(comm_), settings(settings_), disc(disc_), params(params_) {
     }
     else { // use generic Context
       solvesettings = settings->sublist("Solver");
+      // The generic flag says nothing about dR/dp, which a stochastic or nonlinear control changes between sweeps
+      solvesettings.set("reuse Jacobian across sweeps", false);
     }
     context_param_state.push_back(Teuchos::rcp( new LinearSolverContext<Node>(solvesettings) ));
   }
@@ -211,6 +213,12 @@ void LinearAlgebraInterface<Node>::setupLinearAlgebra() {
       disc->dof_owned[set] = Kokkos::View<GO*,HostDevice>("empty dof",1);
     }
     if (allocate_matrices) {
+      size_t curr_max_entries = 0;
+      if (disc->mesh->getPhaseDimension() == 0) {
+        overlapped_graph.push_back(this->buildElementGraph(set, curr_max_entries));
+        max_entries = std::max(max_entries,curr_max_entries);
+      }
+      else {
       vector<size_t> max_entriesPerRow(overlapped_map[set]->getLocalNumElements(), 0);
       for (size_t b=0; b<blocknames.size(); b++) {
         auto EIDs = disc->my_elements[b];
@@ -237,7 +245,6 @@ void LinearAlgebraInterface<Node>::setupLinearAlgebra() {
       }
       
       // This might need to adjusted for phase dofs
-      size_t curr_max_entries = 0;
       for (size_t m=0; m<max_entriesPerRow.size(); ++m) {
         curr_max_entries = std::max(curr_max_entries, max_entriesPerRow[m]);
       }
@@ -278,6 +285,7 @@ void LinearAlgebraInterface<Node>::setupLinearAlgebra() {
       }
       
       overlapped_graph[set]->fillComplete();
+      }
       
       // Owned matrices share this graph, so an export into one copies values instead of inserting entries on the host
       if (comm->getSize() == 1) {
@@ -414,5 +422,75 @@ void LinearAlgebraInterface<Node>::setupLinearAlgebra() {
 
   debugger->print("**** Finished solver::setupLinearAlgebraInterface");
   
+}
+
+// ========================================================================================
+// Row r holds every DOF of every owned element that holds DOF r, as overlapped LIDs (dof_lids), sorted and unique;
+// fillComplete's makeColMap would give the overlapped Map as the column Map, so the graph equals the host-built one
+// ========================================================================================
+
+template<class Node>
+Teuchos::RCP<typename LinearAlgebraInterface<Node>::LA_CrsGraph>
+LinearAlgebraInterface<Node>::buildElementGraph(const size_t & set, size_t & max_row) {
+  using exec = typename LA_device::execution_space;
+  using rowptr_t = typename LA_CrsGraph::local_graph_device_type::row_map_type::non_const_type;
+  using colind_t = typename LA_CrsGraph::local_graph_device_type::entries_type::non_const_type;
+  const size_t nrows = overlapped_map[set]->getLocalNumElements();
+  using mem = typename LA_device::memory_space;
+  const auto lids = Kokkos::create_mirror_view_and_copy(mem(), disc->dof_lids[set]);
+  std::vector<Kokkos::View<LO*,LA_device> > elems;
+  for (size_t b=0; b<disc->block_names.size(); ++b) {
+    elems.push_back(Kokkos::create_mirror_view_and_copy(mem(), disc->my_elements[b]));
+  }
+
+  // Duplicate-counted row lengths, as the host loop counts them for max_entries; then their offsets
+  rowptr_t start("element graph starts", nrows+1);
+  for (size_t b=0; b<elems.size(); ++b) {
+    const auto el = elems[b];
+    const LO nd = static_cast<LO>(disc->num_dof[set][b]);
+    Kokkos::parallel_for("element graph count", Kokkos::RangePolicy<exec>(0, el.extent(0)), KOKKOS_LAMBDA (const size_t e) {
+      for (LO i=0; i<nd; ++i) {
+        Kokkos::atomic_add(&start(lids(el(e),i)), static_cast<size_t>(nd));
+      }
+    });
+  }
+  size_t longest = 0;
+  Kokkos::parallel_reduce("element graph longest row", Kokkos::RangePolicy<exec>(0, nrows), KOKKOS_LAMBDA (const size_t r, size_t & m) {
+    m = (start(r) > m) ? start(r) : m;
+  }, Kokkos::Max<size_t>(longest));
+  max_row = longest;
+  Kokkos::parallel_scan("element graph offsets", Kokkos::RangePolicy<exec>(0, nrows+1), KOKKOS_LAMBDA (const size_t r, size_t & sum, const bool final) {
+    const size_t len = (r < nrows) ? start(r) : 0;
+    if (final) {
+      start(r) = sum;
+    }
+    sum += len;
+  });
+  size_t total = 0;
+  Kokkos::deep_copy(total, Kokkos::subview(start, nrows));
+
+  // Each element writes its DOF list into each of its rows, then rows are sorted and duplicates dropped
+  colind_t all(Kokkos::ViewAllocateWithoutInitializing("element graph candidates"), total);
+  rowptr_t cursor(Kokkos::ViewAllocateWithoutInitializing("element graph cursor"), nrows);
+  Kokkos::deep_copy(cursor, Kokkos::subview(start, Kokkos::make_pair(size_t(0), nrows)));
+  for (size_t b=0; b<elems.size(); ++b) {
+    const auto el = elems[b];
+    const LO nd = static_cast<LO>(disc->num_dof[set][b]);
+    Kokkos::parallel_for("element graph fill", Kokkos::RangePolicy<exec>(0, el.extent(0)), KOKKOS_LAMBDA (const size_t e) {
+      for (LO i=0; i<nd; ++i) {
+        const size_t pos = Kokkos::atomic_fetch_add(&cursor(lids(el(e),i)), static_cast<size_t>(nd));
+        for (LO j=0; j<nd; ++j) {
+          all(pos+j) = lids(el(e),j);
+        }
+      }
+    });
+  }
+  rowptr_t rowptr;
+  colind_t colind;
+  KokkosSparse::sort_and_merge_graph<exec, rowptr_t, colind_t>(start, all, rowptr, colind);
+
+  Teuchos::RCP<LA_CrsGraph> graph = Teuchos::rcp(new LA_CrsGraph(overlapped_map[set], overlapped_map[set], rowptr, colind));
+  graph->fillComplete();
+  return graph;
 }
 

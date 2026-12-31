@@ -1,0 +1,14 @@
+%YAML 1.1
+---
+# The exact Hessian-vector checks with AD derivatives of the objective and regularizations.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Physics input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Discretization input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Parameters input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Functions input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Solver input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Analysis input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Postprocess input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+...

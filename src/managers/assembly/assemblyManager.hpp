@@ -686,6 +686,11 @@ public:
                               Kokkos::View<ScalarT***,AssemblyDevice> data,
                               Kokkos::View<int**,AssemblyDevice> offsets);
 
+  // The gather without phase DOFs; data may be a rank-3 subview of a rank-4 view
+  template<class ViewType, class DataType>
+  void performGatherNoPhase(ViewType vec_dev, LIDView LIDs, Kokkos::View<LO*,AssemblyDevice> numDOF,
+                            DataType data, Kokkos::View<int**,AssemblyDevice> offsets);
+
   template<class ViewType>
   void performGather4D(const size_t & set, const size_t & block, const size_t & grp,
                        ViewType vec_dev, const int & type, const size_t & local_entry);

@@ -1,0 +1,22 @@
+%YAML 1.1
+---
+# input_ad.yaml with the energy objective inside a time window that opens halfway.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: ../checkpointing/input_grad.yaml
+  Physics input file: ../checkpointing/input_grad.yaml
+  Discretization input file: ../checkpointing/input_grad.yaml
+  Parameters input file: ../checkpointing/input_grad.yaml
+  Functions input file: ../checkpointing/input_grad.yaml
+  Solver input file: ../checkpointing/input_grad.yaml
+  Analysis input file: ../checkpointing/input_grad.yaml
+  Postprocess input file: ../checkpointing/input_grad.yaml
+  # the [ADFREE-*] lines of the AD-free adjoint
+  verbosity: 5
+  Analysis:
+    gradient storage file: grad_window_ad
+  Postprocess:
+    Objective functions:
+      EM Energy:
+        function: '(t>1.0e-13)*(0.5*permittivity*(E[x]*E[x]+E[y]*E[y]+E[z]*E[z]) + 0.5/permeability*(B[x]*B[x]+B[y]*B[y]+B[z]*B[z]))'
+...

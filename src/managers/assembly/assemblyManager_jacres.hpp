@@ -821,6 +821,16 @@ void AssemblyManager<Node>::assembleRes(const size_t & set, const size_t & stage
       // Volumetric contribution
       if (assemble_volume_terms[set][block]) {
         this->updateWorkset<ScalarT>(block, grp, seedwhat, 0);
+        if constexpr (!on_host<LA_device>) {
+          // One variable, one module, no face terms or phase DOFs: the module's rows are the group's whole residual
+          if (!assemble_face_terms[set][block] && mesh->getPhaseDimension() == 0 &&
+              groupData[block]->num_dof_host.extent(0) == 1 && physics->modules[set][block].size() == 1) {
+            wkset[block]->direct_scatter.allowed = true;
+            wkset[block]->direct_scatter.lids = groups[block][grp]->LIDs[set];
+            wkset[block]->direct_scatter.fixed = isFixedDOF[set];
+            wkset[block]->direct_scatter.res = res_view;
+          }
+        }
         physics->volumeResidual<ScalarT>(set, block);
       }
       
@@ -842,9 +852,12 @@ void AssemblyManager<Node>::assembleRes(const size_t & set, const size_t & stage
     ///////////////////////////////////////////////////////////////////////////
     // Scatter into global matrix/vector
     ///////////////////////////////////////////////////////////////////////////
-    
-    this->scatterRes(set, res_view, groups[block][grp]->LIDs[set], groups[block][grp]->phase_LIDs[set], block);
-    
+
+    if (!wkset[block]->direct_scatter.done) {
+      this->scatterRes(set, res_view, groups[block][grp]->LIDs[set], groups[block][grp]->phase_LIDs[set], block);
+    }
+    wkset[block]->direct_scatter = DirectScatter();
+
   } // group loop
   
   //////////////////////////////////////////////////////////////////////////////////////

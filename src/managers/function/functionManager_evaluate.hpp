@@ -91,7 +91,7 @@ void FunctionManager<EvalT>::evaluate( const size_t & findex, const size_t & tin
 
 template<class EvalT>
 View_Sc2 FunctionManager<EvalT>::geoCopy(const size_t & dim0, const size_t & dim1) {
-  // Beyond this many bytes of kept copies, groups are recomputed at every evaluation as before
+  // Beyond this many bytes of kept copies, a group is recomputed at every evaluation
   const size_t max_bytes = size_t(4) << 30;
   const size_t small = size_t(1) << 20, chunk = size_t(4) << 20;
   const size_t n = dim0*dim1;

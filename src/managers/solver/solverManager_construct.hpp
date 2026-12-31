@@ -89,6 +89,7 @@ Comm(Comm_), settings(settings_), mesh(mesh_), disc(disc_), physics(physics_), a
   
   // Explicit integration mode - may disable some features
   fully_explicit = settings->sublist("Solver").get<bool>("fully explicit",false);
+  adfree_adjoint = settings->sublist("Solver").get<bool>("AD-free adjoint",false);
   // Explicit steps reuse their work vectors; an allocation per step synchronizes a GPU
   store_vectors = fully_explicit;
   this->parseTrajectoryCheckpointing();
@@ -363,14 +364,16 @@ Comm(Comm_), settings(settings_), mesh(mesh_), disc(disc_), physics(physics_), a
   
   have_initial_conditions = vector<bool>(numSets,false);
   scalarInitialData = vector<bool>(numSets,false);
+  zeroInitialData = vector<bool>(numSets,fully_explicit);
   have_static_Dirichlet_data = vector<bool>(numSets,false);
-  
+
   for (size_t set=0; set<numSets; ++set) {
     have_initial_conditions[set] = false;
     for (size_t block=0; block<blocknames.size(); ++block) {
       if (physics->physics_settings[set][block].isSublist("Initial conditions")) {
         have_initial_conditions[set] = true;
         scalarInitialData[set] = physics->physics_settings[set][block].sublist("Initial conditions").get<bool>("scalar data", false);
+        zeroInitialData[set] = zeroInitialData[set] && allLiteralZero(physics->physics_settings[set][block].sublist("Initial conditions"));
       }
     }
   

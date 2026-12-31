@@ -22,6 +22,7 @@
 
 using namespace MrHyDE;
 
+#include "block_prec/CrsFilter.hpp"
 #include "linearAlgebraInterface_construct.hpp"
 #include "linearAlgebraInterface_matrix.hpp"
 #include "linearAlgebraInterface_blockprec.hpp"

@@ -45,7 +45,14 @@ void AssemblyManager<Node>::performGather(const size_t & current_set, const size
       }
     }
     for (size_t stp=0; stp<sol_prev.size(); ++stp) {
-      this->performGather4D(current_set, block, grp, sol_prev[stp], 6, stp);
+      // The caller passes the stage vector itself when the previous step holds the same values: copy what was just gathered
+      if (sol_prev[stp].data() == sol_stage[stage].data()) {
+        Kokkos::deep_copy(AssemblyExec(), Kokkos::subview(groupData[block]->sol_prev[current_set], Kokkos::ALL(), Kokkos::ALL(), Kokkos::ALL(), stp),
+                          groupData[block]->sol[current_set]);
+      }
+      else {
+        this->performGather4D(current_set, block, grp, sol_prev[stp], 6, stp);
+      }
     }
     
     if (include_adjoint) {
@@ -223,48 +230,7 @@ void AssemblyManager<Node>::performGather(const size_t & set, const size_t & blo
                                  LIDs, numDOF, data, offsets);
   }
   else {
-    auto cvec = vec_dev;
-    if constexpr (!Kokkos::SpaceAccessibility<Kokkos::HostSpace,AssemblyMem>::accessible) {
-      // GPU: one thread per element and run of up to 8 DOFs; the run's loads are issued before its stores, so they overlap
-      const int numElem = LIDs.extent(0), nvar = offsets.extent(0), nrun = (offsets.extent(1)+7)/8;
-      parallel_for("assembly gather",
-                   RangePolicy<AssemblyExec>(0,numElem*nvar*nrun),
-                   MRHYDE_LAMBDA (const int i ) {
-        const int elem = i % numElem, var = (i/numElem) % nvar, d0 = 8*(i/(numElem*nvar));
-        const int nd = numDOF(var) - d0;
-        LO lid[8];
-        ScalarT val[8];
-#pragma unroll
-        for (int j=0; j<8; j++) {
-          if (j < nd) {
-            lid[j] = LIDs(elem,offsets(var,d0+j));
-          }
-        }
-#pragma unroll
-        for (int j=0; j<8; j++) {
-          if (j < nd) {
-            val[j] = cvec(lid[j]);
-          }
-        }
-#pragma unroll
-        for (int j=0; j<8; j++) {
-          if (j < nd) {
-            data(elem,var,d0+j) = val[j];
-          }
-        }
-      });
-    }
-    else {
-      parallel_for("assembly gather",
-                   RangePolicy<AssemblyExec>(0,LIDs.extent(0)),
-                   MRHYDE_LAMBDA (const int elem ) {
-        for (size_type var=0; var<offsets.extent(0); var++) {
-          for(int dof=0; dof<numDOF(var); dof++ ) {
-            data(elem,var,dof) = cvec(LIDs(elem,offsets(var,dof)));
-          }
-        }
-      });
-    }
+    this->performGatherNoPhase(vec_dev, LIDs, numDOF, data, offsets);
   }
   
 }
@@ -320,6 +286,59 @@ void AssemblyManager<Node>::performGatherWithPhase(const size_t & set, const siz
 }
 
 // ========================================================================================
+// ========================================================================================
+
+template<class Node>
+template<class ViewType, class DataType>
+void AssemblyManager<Node>::performGatherNoPhase(ViewType vec_dev, LIDView LIDs, Kokkos::View<LO*,AssemblyDevice> numDOF,
+                                                 DataType data, Kokkos::View<int**,AssemblyDevice> offsets) {
+  
+  auto cvec = vec_dev;
+  if constexpr (!on_host<AssemblyMem>) {
+    // GPU: one thread per element and run of up to 8 DOFs; the run's loads are issued before its stores, so they overlap
+    const int numElem = LIDs.extent(0), nvar = offsets.extent(0), nrun = (offsets.extent(1)+7)/8;
+    parallel_for("assembly gather",
+                 RangePolicy<AssemblyExec>(0,numElem*nvar*nrun),
+                 MRHYDE_LAMBDA (const int i ) {
+      const int elem = i % numElem, var = (i/numElem) % nvar, d0 = 8*(i/(numElem*nvar));
+      const int nd = numDOF(var) - d0;
+      LO lid[8];
+      ScalarT val[8];
+#pragma unroll
+      for (int j=0; j<8; j++) {
+        if (j < nd) {
+          lid[j] = LIDs(elem,offsets(var,d0+j));
+        }
+      }
+#pragma unroll
+      for (int j=0; j<8; j++) {
+        if (j < nd) {
+          val[j] = cvec(lid[j]);
+        }
+      }
+#pragma unroll
+      for (int j=0; j<8; j++) {
+        if (j < nd) {
+          data(elem,var,d0+j) = val[j];
+        }
+      }
+    });
+  }
+  else {
+    parallel_for("assembly gather",
+                 RangePolicy<AssemblyExec>(0,LIDs.extent(0)),
+                 MRHYDE_LAMBDA (const int elem ) {
+      for (size_type var=0; var<offsets.extent(0); var++) {
+        for(int dof=0; dof<numDOF(var); dof++ ) {
+          data(elem,var,dof) = cvec(LIDs(elem,offsets(var,dof)));
+        }
+      }
+    });
+  }
+  
+}
+
+// ========================================================================================
 // Specialized gather for 4D views, e.g., stage solutions
 // ========================================================================================
 
@@ -368,48 +387,8 @@ void AssemblyManager<Node>::performGather4D(const size_t & set, const size_t & b
                                  LIDs, numDOF, data, offsets);
   }
   else {
-    auto cvec = vec_dev;
-    if constexpr (!Kokkos::SpaceAccessibility<Kokkos::HostSpace,AssemblyMem>::accessible) {
-      // GPU: one thread per element and run of up to 8 DOFs, as in performGather
-      const int numElem = LIDs.extent(0), nvar = offsets.extent(0), nrun = (offsets.extent(1)+7)/8;
-      parallel_for("assembly gather",
-                   RangePolicy<AssemblyExec>(0,numElem*nvar*nrun),
-                   MRHYDE_LAMBDA (const int i ) {
-        const int elem = i % numElem, var = (i/numElem) % nvar, d0 = 8*(i/(numElem*nvar));
-        const int nd = numDOF(var) - d0;
-        LO lid[8];
-        ScalarT val[8];
-#pragma unroll
-        for (int j=0; j<8; j++) {
-          if (j < nd) {
-            lid[j] = LIDs(elem,offsets(var,d0+j));
-          }
-        }
-#pragma unroll
-        for (int j=0; j<8; j++) {
-          if (j < nd) {
-            val[j] = cvec(lid[j]);
-          }
-        }
-#pragma unroll
-        for (int j=0; j<8; j++) {
-          if (j < nd) {
-            data(elem,var,d0+j,local_entry) = val[j];
-          }
-        }
-      });
-    }
-    else {
-      parallel_for("assembly gather",
-                   RangePolicy<AssemblyExec>(0,LIDs.extent(0)),
-                   MRHYDE_LAMBDA (const int elem ) {
-        for (size_type var=0; var<offsets.extent(0); var++) {
-          for(int dof=0; dof<numDOF(var); dof++ ) {
-            data(elem,var,dof,local_entry) = cvec(LIDs(elem,offsets(var,dof)));
-          }
-        }
-      });
-    }
+    this->performGatherNoPhase(vec_dev, LIDs, numDOF,
+                               Kokkos::subview(data, Kokkos::ALL(), Kokkos::ALL(), Kokkos::ALL(), local_entry), offsets);
   }
   
 }

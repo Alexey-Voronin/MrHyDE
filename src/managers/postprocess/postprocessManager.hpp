@@ -270,6 +270,15 @@ public:
                                  Teuchos::RCP<Workset<EvalT> > & wset,
                                  Teuchos::RCP<FunctionManager<EvalT> > & fman);
   
+  // out(d) += sum_{j<nb} dofs(j)*basis(pt,j,0,d) for d < nc, on one thread: threads adding into one entry would race
+  template<class DofView, class OutView>
+  void addSensorSum(const size_t & pt, const size_type & nb, View_Sc4 basis, const size_type & nc, DofView dofs,
+                    OutView out);
+  
+  // rdata(0,0), value and derivatives, on the host: the point response lives on the assembly device
+  template<class EvalT>
+  EvalT sensorResponse(Vista<EvalT> rdata);
+  
   // ========================================================================================
   // ========================================================================================
   
@@ -380,9 +389,34 @@ public:
                                const int & tindex,
                                const ScalarT & deltat);
 
-  // Once per run: refuses objective and regularization functions the explicit adjoint does not differentiate
-  string checkExplicitForms(vector_RCP & E_over, vector_RCP & B_over, vector_RCP & p_over, const ScalarT & eps,
-                            const ScalarT & mu, const bool & adjoint, const bool & print);
+  // Once per run: refuses objective and regularization functions the explicit adjoint does not differentiate.
+  // E_over, B_over: the probe's E and B parts (energy_set, energy_var), weighted by energy_coef, at t = t0.
+  string checkExplicitForms(vector_RCP & E_over, vector_RCP & B_over, vector_RCP & p_over, const bool & adjoint,
+                            const bool & print, const ScalarT & t0);
+
+  // After a forward run of the given steps: the factor (0 or 1) of the energy in each part of every objective that
+  // reads t, at the record times that run evaluated it at; refuses any other factor
+  string explicitTimeFactors(vector_RCP & E_over, vector_RCP & B_over, const bool & adjoint, const bool & print,
+                             const size_t & steps);
+
+  // Collective: whether a rank's last forward run recorded the objectives at other times than explicitTimeFactors probed
+  bool explicitWindowTimesChanged(const ScalarT & deltat);
+
+  // The factor of objective r's part (0: E, 1: B) at a record: explicit_factor, or 1 for an objective that does not read t
+  ScalarT explicitFactor(const size_t & r, const size_t & part, const size_t & record) const;
+
+  // Probe helpers of checkExplicitForms and explicitTimeFactors (public: nvcc needs it for their kernels).
+  // fname at the points of a group with e, b and p gathered; when one physics set holds both parts, e is the state
+  Vista<ScalarT> explicitFormAt(const size_t & block, const size_t & grp, const string & fname,
+                                Kokkos::View<ScalarT*,AssemblyDevice> e, Kokkos::View<ScalarT*,AssemblyDevice> b,
+                                Kokkos::View<ScalarT*,AssemblyDevice> p);
+  void explicitFormCopy(Vista<ScalarT> f, View_Sc2 c);
+  // Largest |f - f0 - 0.5 c |u|^2| / (|f - f0| + 0.5 c |u|^2) over a group, u = sum_j u_j basis_j (offsets of row)
+  ScalarT explicitFormRel(CompressedView<View_Sc4> basis, LIDView LIDs, Kokkos::View<int**,AssemblyDevice> off,
+                          const size_t & row, Kokkos::View<ScalarT*,AssemblyDevice> u, const ScalarT & c,
+                          Vista<ScalarT> f, View_Sc2 f0);
+  static string explicitWindowLine(const ScalarT & t, const size_t & part, const string & name, const ScalarT & rel,
+                                   const ScalarT & rel0, const ScalarT & t_record);
 
   /**
    * @brief AD-free state gradient of the EM-energy 'integrated control' objectives (explicit split adjoint).
@@ -393,9 +427,21 @@ public:
    * @param[in] sol     State of the set (overlapped).
    * @param[in] scale   dt times the coefficient of |u|^2/2 in the objective.
    * @param[in,out] grad Gradient (owned map of set), summed into.
+   * @param[in] record  Index of the objective record that holds sol, for the factors of explicitTimeFactors.
    */
   void addEnergyObjectiveGradState(const size_t & set, vector_RCP & sol, const ScalarT & scale,
-                                   vector_RCP & grad);
+                                   vector_RCP & grad, const size_t & record);
+
+  // grad += wt[s]*int u_s.v_i over a block, for the energy parts s with wt[s] != 0 (public: nvcc needs it for its kernel)
+  void addEnergyPartsGrad(const size_t & block, const ScalarT (&wt)[2], Kokkos::View<const ScalarT*,AssemblyDevice> u,
+                          Kokkos::View<ScalarT*,AssemblyDevice> grad);
+  // GPU: each element sums its rows over the points and issues one atomic per row; the CPU keeps the per-point adds
+  static constexpr bool device_row_sums = !on_host<AssemblyMem>;
+  static constexpr size_type max_row_sums = 64;
+
+  // 'AD-free adjoint' of an implicit one-stage stepper: the EM-energy objectives' state gradient at the adjoint step of
+  // record time_index, grad += -dt_k*weight*(c_E M_E E + c_B M_B B), as computeObjectiveGradState gives it with AD
+  void addImplicitEnergyGradState(vector_RCP & sol, vector_RCP & grad);
 
   /**
    * @brief AD-free end-point term of the EM-energy objective (explicit split, second order): adds
@@ -405,8 +451,9 @@ public:
    * @param[in] set   Physics set (single vector-valued variable).
    * @param[in] sol   State of the set (overlapped).
    * @param[in] scale Time weight times the coefficient of |u|^2/2 (e.g. +-dt/2 eps).
+   * @param[in] record Index of the objective record that holds sol (0 at the start), as in addEnergyObjectiveGradState.
    */
-  void addEnergyEndTerm(const size_t & set, vector_RCP & sol, const ScalarT & scale);
+  void addEnergyEndTerm(const size_t & set, vector_RCP & sol, const ScalarT & scale, const size_t & record);
 
   /**
    * @brief AD-free control transpose (explicit split adjoint): sens = scale*int curl(phi_k).mu_E over the
@@ -798,6 +845,7 @@ public:
   vector<ScalarT> weighted_norms; ///< Weighted norms used for error or misfit.
   vector<vector_RCP> norm_wts; ///< Weight vectors for norm computations.
   vector_RCP reg_grad_over, reg_grad_owned; ///< Work vectors reused by addRegularizationGradParam.
+  vector_RCP disc_sens_grad, disc_sens_adj; ///< Work vectors reused by computeDiscreteSensitivities.
   vector<vector_RCP> energy_grad_over, energy_grad_owned; ///< Work vectors per set reused by addEnergyObjectiveGradState.
   vector_RCP control_tr_over; ///< Work vector reused by computeControlTranspose.
   Kokkos::View<ScalarT[1],AssemblyDevice> objective_sum; ///< Per-group objective sum reused by computeObjective.
@@ -807,6 +855,13 @@ public:
   vector<vector<View_Sc3>> reg_elem_mats; ///< Regularization element matrices per objective and group (addRegularizationGradParam).
   bool have_reg_elem_mats = false; ///< Whether reg_elem_mats has been built.
   bool explicit_forms_checked = false; ///< Whether checkExplicitForms has run.
+  // Where the E and B parts of the EM energy live: a physics set each (explicit split), or variables of one set
+  size_t energy_set[2] = {0, 1}, energy_var[2] = {0, 0};
+  vector<ScalarT> energy_coef[2]; ///< Per block, the coefficient of |u|^2/2 in each part: eps, then 1/mu.
+  string energy_tag = "EXPLICIT"; ///< Log tag of checkExplicitForms and explicitTimeFactors.
+  bool adfree_adjoint = false; ///< 'Solver: AD-free adjoint': the implicit adjoint's objective derivatives without AD.
+  bool explicit_time_window = false; ///< Whether a weighted objective of the explicit adjoint reads t (checkExplicitForms).
+  bool explicit_factors_ready = false; ///< Whether explicitTimeFactors has filled explicit_factor.
   bool have_norm_weights = false; ///< Whether norm weights have been initialized.
   
   bool compute_response, write_response, compute_error, compute_subgrid_error, compute_weighted_norm; ///< Flags for various postprocessing tasks.
@@ -993,6 +1048,7 @@ private:
   Teuchos::RCP<Teuchos::Time> objectiveGradParamTimer = Teuchos::TimeMonitor::getNewCounter("MrHyDE::Postprocess::computeObjectiveGradParam()"); ///< Timer for objective computation.
   Teuchos::RCP<Teuchos::Time> objectiveGradStateTimer = Teuchos::TimeMonitor::getNewCounter("MrHyDE::Postprocess::computeObjectiveGradState()"); ///< Timer for objective computation.
   Teuchos::RCP<Teuchos::Time> regGradParamTimer = Teuchos::TimeMonitor::getNewCounter("MrHyDE::Postprocess::addRegularizationGradParam()"); ///< Timer for the AD-free regularization gradient.
+  Teuchos::RCP<Teuchos::Time> implicitEnergyGradTimer = Teuchos::TimeMonitor::getNewCounter("MrHyDE::Postprocess::addImplicitEnergyGradState()"); ///< Timer for the AD-free implicit adjoint RHS.
   
 };
 }

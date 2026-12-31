@@ -122,7 +122,24 @@ void fillFromLowestImage(const std::map<GO, std::vector<double> > & lowest, Coor
   }
   coords.doExport(src, Tpetra::Export<LO,GO,Node>(canonMap, owned), Tpetra::REPLACE);
 }
+
+// panzer::buildInterpolation in worksets of as many cells as 512 MiB of its two per-cell arrays hold, at least
+// panzer's default 1000; each cell's entries do not depend on the grouping, and a serial fill keeps the cell order
+inline Teuchos::RCP<Thyra::LinearOpBase<double> >
+buildInterpolationOp(const Teuchos::RCP<const panzer::ConnManager> & conn,
+                     const Teuchos::RCP<panzer::DOFManager> & domain, const Teuchos::RCP<panzer::DOFManager> & range,
+                     const std::string & domain_field, const std::string & range_field, const Intrepid2::EOperator op) {
+  const auto dbasis = Teuchos::rcp_dynamic_cast<const panzer::Intrepid2FieldPattern>(domain->getFieldPattern(domain_field), true)->getIntrepidBasis();
+  const auto rbasis = Teuchos::rcp_dynamic_cast<const panzer::Intrepid2FieldPattern>(range->getFieldPattern(range_field), true)->getIntrepidBasis();
+  const size_t nd = dbasis->getCardinality(), nr = rbasis->getCardinality();
+  const size_t dim = rbasis->getBaseCellTopology().getDimension();
+  const size_t bytes_per_cell = sizeof(ScalarT)*(nd*nr*dim + nd*nr);
+  return panzer::buildInterpolation(conn, domain, range, domain_field, range_field, op,
+                                    std::max<size_t>(1000, (size_t(512) << 20)/bytes_per_cell));
+}
 } // namespace
+
+template<class V> void hashFill(V & v, const uint64_t salt);
 
 template<class Node>
 void SolverManager<Node>::completeSetup() {
@@ -137,15 +154,26 @@ void SolverManager<Node>::completeSetup() {
   
   if (store_vectors) {
     for (size_t set=0; set<setnames.size(); ++set) {
-      res.push_back(linalg->getNewVector(set));
-      du.push_back(linalg->getNewVector(set));
-      if (linalg->getHaveOverlapped()) {
+      // On one rank the overlapped vectors hold the owned rows in order, so aliasing them makes the copies no-ops
+      if (linalg->getHaveOverlapped() && Comm->getSize() > 1) {
         res_over.push_back(linalg->getNewOverlappedVector(set));
         du_over.push_back(linalg->getNewOverlappedVector(set));
+        // With the owned rows first, res is a view of res_over's owned rows
+        owned_view.push_back(linalg->overlapped_map[set]->isLocallyFitted(*(linalg->owned_map[set])));
+        if (owned_view[set]) {
+          res.push_back(res_over[set]->offsetViewNonConst(linalg->owned_map[set], 0));
+        }
+        else {
+          res.push_back(linalg->getNewVector(set));
+        }
+        du.push_back(linalg->getNewVector(set));
       }
       else {
+        res.push_back(linalg->getNewVector(set));
+        du.push_back(linalg->getNewVector(set));
         res_over.push_back(res[set]);
         du_over.push_back(du[set]);
+        owned_view.push_back(false);
       }
     }
   }
@@ -330,11 +358,7 @@ void SolverManager<Node>::assembleAuxiliaryMass(const size_t & set,
                                                const Teuchos::RCP<LinearSolverContext<Node> > & cntxt,
                                                matrix_RCP & assembled_mass_matrix,
                                                std::vector<Teuchos::RCP<const Tpetra::Map<LO,GO,Node> > > & blockMaps) {
-  // No per-variable assembly, so build the mass over the whole set and extract the
-  // edge block below.
-  matrix_RCP M1_over = linalg->getNewOverlappedMatrix(set);
-  vector_RCP diagM1_over = linalg->getNewOverlappedVector(set);
-  assembler->updatePhysicsSet(set);
+  // Before the matrix: with 'matrix free: true' the set has no overlapped graph
   {
     Teuchos::ParameterList & solverList = settings->sublist("Solver");
     TEUCHOS_TEST_FOR_EXCEPTION(solverList.get<bool>("sparse mass format", false) ||
@@ -342,10 +366,16 @@ void SolverManager<Node>::assembleAuxiliaryMass(const size_t & set,
                                solverList.get<bool>("matrix free", false), std::runtime_error,
       "Auxiliary setup needs an assembled M1: disable sparse mass, lumping, matrix-free.");
   }
+  // No per-variable assembly, so build the mass over the whole set and extract the
+  // edge block below.
+  matrix_RCP M1_over = linalg->getNewOverlappedMatrix(set);
+  vector_RCP diagM1_over = linalg->getNewOverlappedVector(set);
+  assembler->updatePhysicsSet(set);
   // The check above rules out matrix-free, the only reader of stored element mass.
   assembler->getWeightedMass(set, M1_over, diagM1_over, /*use_unit_weights=*/ false, /*store_element_mass=*/ false);
 
-  assembled_mass_matrix = linalg->getNewMatrix(set);
+  // Not getNewMatrix: with 'reuse Jacobian: true' it returns the set's cached matrix, the Jacobian or the explicit mass
+  assembled_mass_matrix = linalg->newOwnedMatrix(set);
   linalg->exportMatrixFromOverlapped(set, assembled_mass_matrix, M1_over);
   linalg->fillComplete(assembled_mass_matrix);
 
@@ -573,6 +603,32 @@ SolverManager<Node>::primaryRowTable(const Teuchos::RCP<const Tpetra::Map<LO,GO,
 // ========================================================================================
 // ========================================================================================
 
+template<class Node>
+Kokkos::View<LO*, typename Node::device_type>
+SolverManager<Node>::sameGidTable(const Teuchos::RCP<const Tpetra::Map<LO,GO,Node> > & from_map,
+                                  const Teuchos::RCP<const Tpetra::Map<LO,GO,Node> > & to_map,
+                                  const std::string & label) {
+  const LO n = static_cast<LO>(from_map->getLocalNumElements());
+  Kokkos::View<LO*, LA_device> table("same gid table", n);
+  const auto from = from_map->getLocalMap();
+  const auto to = to_map->getLocalMap();
+  GO missing = -1;
+  Kokkos::parallel_reduce("same gid table", Kokkos::RangePolicy<typename LA_device::execution_space>(0, n),
+                          KOKKOS_LAMBDA (const LO lid, GO & worst) {
+    const GO gid = from.getGlobalElement(lid);
+    table(lid) = to.getLocalElement(gid);
+    if (table(lid) < 0 && gid > worst) worst = gid;
+  }, Kokkos::Max<GO>(missing));
+  GO worst = -1;
+  Teuchos::reduceAll<int, GO>(*(from_map->getComm()), Teuchos::REDUCE_MAX, 1, &missing, &worst);
+  TEUCHOS_TEST_FOR_EXCEPTION(worst >= 0, std::runtime_error,
+    label << ": GID " << worst << " is not on the map it is renumbered to.");
+  return table;
+}
+
+// ========================================================================================
+// ========================================================================================
+
 // D0 on the primary edge numbering, and M1 restricted to the edge block.
 template<class Node>
 void SolverManager<Node>::buildAuxiliaryGradient(const size_t & set,
@@ -601,10 +657,7 @@ void SolverManager<Node>::buildAuxiliaryGradient(const size_t & set,
   // D0 = gradient: nodal (Hgrad) -> edge (Hcurl), used for RefMaxwell's auxiliary space.
   // Panzer's buildInterpolation emits +-0.5, not the +-1 of an incidence matrix.
   Teuchos::RCP<Thyra::LinearOpBase<ScalarT> > D0_thyra =
-    panzer::buildInterpolation(conn, hgrad_dof, hcurl_dof,
-                               hgrad_basis, hcurl_basis,
-                               Intrepid2::OPERATOR_GRAD,
-                               1000, false, true, false);
+    buildInterpolationOp(conn, hgrad_dof, hcurl_dof, hgrad_basis, hcurl_basis, Intrepid2::OPERATOR_GRAD);
   auto D0_tpetra = Thyra::TpetraOperatorVectorExtraction<ScalarT,LO,GO,Node>::getTpetraOperator(D0_thyra);
   cntxt->refMaxwell.D0_matrix = Teuchos::rcp_dynamic_cast<LA_CrsMatrix>(D0_tpetra, true);
 
@@ -681,8 +734,7 @@ void SolverManager<Node>::buildAuxiliaryCurl(const size_t & set,
     aux[r] = this->buildAuxDofManager(conn, names[var[r]], blockBases, true);
   }
   const auto C_aux = block_prec::thyraToTpetraCrs<Node>(
-    panzer::buildInterpolation(conn, aux[1], aux[0], names[var[1]], names[var[0]],
-                               Intrepid2::OPERATOR_CURL, 1000, false, true, false));
+    buildInterpolationOp(conn, aux[1], aux[0], names[var[1]], names[var[0]], Intrepid2::OPERATOR_CURL));
   for (size_t r = 0; r < 2; ++r) {
     aux2prim[r] = this->auxToPrimaryGids(set, aux[r], names[var[r]], var[r], "Curl remap");
   }
@@ -731,7 +783,12 @@ void SolverManager<Node>::buildExplicitCurl() {
   Teuchos::RCP<panzer::ConnManager> conn = mesh->getSTKConnManager();
   Teuchos::RCP<panzer::DOFManager> aux[2];
   std::unordered_map<GO,GO> aux2prim[2];
-  for (size_t set = 0; set < 2; ++set) {
+  // The sets' own DOF managers number C_h's rows and columns as B and E, so C_h needs no GID remap
+  aux[0] = disc->getSetDOFManager(0, names[0]);
+  aux[1] = disc->getSetDOFManager(1, names[1]);
+  disc->releaseSetDOFManagers();
+  const bool shared = !aux[0].is_null() && !aux[1].is_null();
+  for (size_t set = 0; set < 2 && !shared; ++set) {
     std::vector<basis_RCP> blockBases;
     for (size_t b = 0; b < mesh->block_names.size(); ++b) {
       blockBases.push_back(disc->basis_pointers[b][useBasis[set][b][0]]);
@@ -740,33 +797,37 @@ void SolverManager<Node>::buildExplicitCurl() {
     aux2prim[set] = this->auxToPrimaryGids(set, aux[set], names[set], 0, "Exact B update");
   }
   const auto C_aux = block_prec::thyraToTpetraCrs<Node>(
-    panzer::buildInterpolation(conn, aux[0], aux[1], names[0], names[1],
-                               Intrepid2::OPERATOR_CURL, 1000, false, true, false));
+    buildInterpolationOp(conn, aux[0], aux[1], names[0], names[1], Intrepid2::OPERATOR_CURL));
 
   block_prec::detail::RowsFromTable<Node> rows;
-  rows.srcRow = this->primaryRowTable(linalg->owned_map[1], C_aux->getRowMap(), aux2prim[1], "Exact B update");
+  rows.srcRow = shared ? this->sameGidTable(linalg->owned_map[1], C_aux->getRowMap(), "Exact B update")
+                       : this->primaryRowTable(linalg->owned_map[1], C_aux->getRowMap(), aux2prim[1], "Exact B update");
 
   const Teuchos::RCP<const Tpetra::Map<LO,GO,Node> > col_map =
     linalg->getHaveOverlapped() ? linalg->overlapped_map[0] : linalg->owned_map[0];
   const Teuchos::RCP<const Tpetra::Map<LO,GO,Node> > aux_cols = C_aux->getColMap();
-  const LO n_cols = static_cast<LO>(aux_cols->getLocalNumElements());
-  Kokkos::View<LO*, LA_device> outCol("explicit_curl_col", n_cols);
-  auto outColHost = Kokkos::create_mirror_view(outCol);
-  GO noColGid = -1;
-  for (LO c = 0; c < n_cols; ++c) {
-    auto it = aux2prim[0].find(aux_cols->getGlobalElement(c));
-    // getLocalElement gives -1 for a GID that is not on the map
-    outColHost(c) = (it == aux2prim[0].end()) ? LO(-1) : col_map->getLocalElement(it->second);
-    if (outColHost(c) < 0 && noColGid < 0) noColGid = aux_cols->getGlobalElement(c);
-  }
-  Kokkos::deep_copy(outCol, outColHost);
-  GO worst = -1;
-  Teuchos::reduceAll<int, GO>(*Comm, Teuchos::REDUCE_MAX, 1, &noColGid, &worst);
-  TEUCHOS_TEST_FOR_EXCEPTION(worst >= 0, std::runtime_error,
-    "Exact B update: auxiliary column GID " << worst << " has no E DOF on the overlapped E map.");
-
   block_prec::detail::ColumnsFromTable<Node> cols;
-  cols.outCol = outCol;
+  if (shared) {
+    cols.outCol = this->sameGidTable(aux_cols, col_map, "Exact B update");
+  }
+  else {
+    const LO n_cols = static_cast<LO>(aux_cols->getLocalNumElements());
+    Kokkos::View<LO*, LA_device> outCol("explicit_curl_col", n_cols);
+    auto outColHost = Kokkos::create_mirror_view(outCol);
+    GO noColGid = -1;
+    for (LO c = 0; c < n_cols; ++c) {
+      auto it = aux2prim[0].find(aux_cols->getGlobalElement(c));
+      // getLocalElement gives -1 for a GID that is not on the map
+      outColHost(c) = (it == aux2prim[0].end()) ? LO(-1) : col_map->getLocalElement(it->second);
+      if (outColHost(c) < 0 && noColGid < 0) noColGid = aux_cols->getGlobalElement(c);
+    }
+    Kokkos::deep_copy(outCol, outColHost);
+    GO worst = -1;
+    Teuchos::reduceAll<int, GO>(*Comm, Teuchos::REDUCE_MAX, 1, &noColGid, &worst);
+    TEUCHOS_TEST_FOR_EXCEPTION(worst >= 0, std::runtime_error,
+      "Exact B update: auxiliary column GID " << worst << " has no E DOF on the overlapped E map.");
+    cols.outCol = outCol;
+  }
   explicitCurl = block_prec::detail::filterCopyCrs<Node>(
     *C_aux, linalg->owned_map[1], col_map, linalg->owned_map[0], linalg->owned_map[1], rows, cols);
 }
@@ -1083,11 +1144,9 @@ void SolverManager<Node>::buildPMultigridCoarseData(const size_t & set,
 
   PMultigridData<Node> & pmg = cntxt->pMultigrid;
   pmg.D0_coarse = block_prec::thyraToTpetraCrs<Node>(
-    panzer::buildInterpolation(conn, hgrad1_dof, hcurl1_dof, bases.hgrad_name, bases.hcurl_name,
-                               Intrepid2::OPERATOR_GRAD, 1000, false, true, false));
+    buildInterpolationOp(conn, hgrad1_dof, hcurl1_dof, bases.hgrad_name, bases.hcurl_name, Intrepid2::OPERATOR_GRAD));
   const auto P_aux = block_prec::thyraToTpetraCrs<Node>(
-    panzer::buildInterpolation(conn, hcurl1_dof, hcurl_dof, bases.hcurl_name, bases.hcurl_name,
-                               Intrepid2::OPERATOR_VALUE, 1000, false, true, false));
+    buildInterpolationOp(conn, hcurl1_dof, hcurl_dof, bases.hcurl_name, bases.hcurl_name, Intrepid2::OPERATOR_VALUE));
   block_prec::detail::RowsFromTable<Node> rows;
   rows.srcRow = this->primaryRowTable(edge_block_map, P_aux->getRowMap(),
     this->auxToPrimaryGids(set, hcurl_dof, bases.hcurl_name, edgeBlock, "P remap"), "P remap");
@@ -1136,16 +1195,6 @@ void SolverManager<Node>::setupExplicitMass() {
   
   for (size_t set=0; set<useBasis.size(); ++set) {
     this->buildExplicitMass(set);
-  }
-  
-  // The first PCG solve of each set allocates its work vectors: Chebyshev and lumped solves never use them
-  if (store_vectors) {
-    q_pcg.resize(useBasis.size());
-    z_pcg.resize(useBasis.size());
-    p_pcg.resize(useBasis.size());
-    r_pcg.resize(useBasis.size());
-    q_pcg_over.resize(useBasis.size());
-    p_pcg_over.resize(useBasis.size());
   }
   
   debugger->print("**** Finished SolverManager::setupExplicitMass()");
@@ -1224,8 +1273,11 @@ void SolverManager<Node>::buildExplicitMass(const size_t & set) {
 
 template<class Node>
 bool SolverManager<Node>::explicitMassUnused(const size_t & set) const {
+  // The averaged loss set's Lanczos estimate applies the mass at its first step (setupAveragedLoss)
+  const bool estimate_pending = averaged_loss && (int)set == averaged_loss_set && !averaged_loss_ready;
   return set < explicitMassInv.size() && explicitMassInv[set].mode == ExplicitMassInverse::Mode::Chebyshev &&
-         explicitMassInv[set].degree == 1 && !explicit_cfg.operator_check && !print_mass;
+         explicitMassInv[set].degree == 1 && !explicit_cfg.operator_check && !print_mass &&
+         !(estimate_pending && explicitMassInv[set].lanczos > 0);
 }
 
 // ========================================================================================
@@ -1249,9 +1301,15 @@ void SolverManager<Node>::setupAveragedLoss(const size_t & set) {
   this->buildExplicitMass(set);
   // The rebuild replaced the assembled mass, so impose the fixed DOFs again (after the loss term)
   this->applyExplicitMassConstraints(set);
+  if (set < explicitMassInv.size() && explicitMassInv[set].lanczos > 0) {
+    this->lanczosChebyshevInterval(set);
+  }
 
   averaged_loss_dt = deltat;
   averaged_loss_ready = true;
+  if (set < explicitMass.size() && this->explicitMassUnused(set)) {
+    explicitMass[set] = Teuchos::null;
+  }
 
   if (verbosity >= 10) {
     Teuchos::Array<typename Teuchos::ScalarTraits<ScalarT>::magnitudeType> mnorm(1);
@@ -1263,6 +1321,158 @@ void SolverManager<Node>::setupAveragedLoss(const size_t & set) {
 
   debugger->print("**** Finished SolverManager::setupAveragedLoss()");
 
+}
+
+// ========================================================================================
+// ========================================================================================
+
+template<class Node>
+void SolverManager<Node>::setChebyshevDegree(ExplicitMassInverse & minv) const {
+  ScalarT bound = (minv.hi - minv.lo)/(minv.hi + minv.lo);
+  // D^-1 M = I on every element: degree 1 is exact
+  if (minv.hi - minv.lo > 1.0e-12*minv.hi) {
+    ScalarT sigma = (minv.hi + minv.lo)/(minv.hi - minv.lo);
+    // Below 1e-14 the recurrence's round-off dominates; a tolerance >= 1 asks for degree 1
+    ScalarT target = std::min(std::max(minv.tol, (ScalarT)1.0e-14), (ScalarT)1.0);
+    minv.degree = minv.forced > 0 ? minv.forced : std::max(1, (int)std::ceil(std::acosh(1.0/target)/std::acosh(sigma)));
+    bound = 1.0/std::cosh(minv.degree*std::acosh(sigma));
+  }
+  // 1/T_k holds in exact arithmetic; the recurrence adds about k unit round-offs
+  minv.eps = std::max(bound, 5.0*minv.degree*std::numeric_limits<ScalarT>::epsilon());
+}
+
+// ========================================================================================
+// Chebyshev interval from CG on M_II with D^-1: the extreme eigenvalues of its Lanczos matrix, scaled by 0.9 and 1.2
+// (a miss at the top is far costlier) and kept within the element bounds
+// ========================================================================================
+
+template<class Node>
+void SolverManager<Node>::lanczosChebyshevInterval(const size_t & set) {
+  typedef typename Node::execution_space LA_exec;
+  ExplicitMassInverse & minv = explicitMassInv[set];
+  auto fixed = explicitFixedDOF[set];
+  const bool over = assembler->matrix_free && linalg->getHaveOverlapped();
+  vector_RCP r = linalg->getNewVector(set), z = linalg->getNewVector(set), p = linalg->getNewVector(set);
+  vector_RCP q = linalg->getNewVector(set);
+  vector_RCP x_over = over ? linalg->getNewOverlappedVector(set) : Teuchos::null;
+  vector_RCP y_over = over ? linalg->getNewOverlappedVector(set) : Teuchos::null;
+  assembler->updatePhysicsSet(set);
+  auto applyMass = [&](vector_RCP & x, vector_RCP & y) {
+    if (assembler->matrix_free) {
+      vector_RCP & xo = over ? x_over : x;
+      vector_RCP & yo = over ? y_over : y;
+      if (over) {
+        linalg->importVectorToOverlapped(set, xo, x);
+      }
+      yo->putScalar(0.0);
+      assembler->applyMassMatrixFree(set, xo, yo);
+      if (over) {
+        linalg->exportVectorFromOverlapped(set, y, yo);
+      }
+    }
+    else {
+      explicitMass[set]->apply(*x, *y);
+    }
+  };
+  // As in chebyshevMassInverse, the masked 1/D keeps every direction zero on fixed DOFs, so M acts as M_II
+  auto precondition = [&]() {
+    auto r_v = r->template getLocalView<LA_device>(Tpetra::Access::ReadOnly);
+    auto z_v = z->template getLocalView<LA_device>(Tpetra::Access::ReadWrite);
+    auto dm = diagMass[set]->template getLocalView<LA_device>(Tpetra::Access::ReadOnly);
+    parallel_for("Lanczos precondition", RangePolicy<LA_exec>(0,r_v.extent(0)), MRHYDE_LAMBDA (const int k) {
+      z_v(k,0) = fixed(k) ? 0.0 : r_v(k,0)/dm(k,0);
+    });
+  };
+  auto dotp = [](vector_RCP & a, vector_RCP & b) {
+    Teuchos::Array<ScalarT> d(1);
+    a->dot(*b, d);
+    return d[0];
+  };
+  auto dnorm = [&](vector_RCP & v) {
+    auto v_v = v->template getLocalView<LA_device>(Tpetra::Access::ReadOnly);
+    auto dm = diagMass[set]->template getLocalView<LA_device>(Tpetra::Access::ReadOnly);
+    ScalarT loc = 0.0, glob = 0.0;
+    parallel_reduce("Lanczos check norm", RangePolicy<LA_exec>(0,v_v.extent(0)), MRHYDE_LAMBDA (const int k, ScalarT & s) {
+      s += fixed(k) ? 0.0 : dm(k,0)*v_v(k,0)*v_v(k,0);
+    }, loc);
+    Teuchos::reduceAll(*Comm, Teuchos::REDUCE_SUM, 1, &loc, &glob);
+    return std::sqrt(glob);
+  };
+
+  hashFill(r, 1);
+  this->zeroExplicitFixedDOFs(set, r);
+  precondition();
+  p->assign(*z);
+  ScalarT rho = dotp(r, z);
+  const ScalarT rho0 = rho;
+  vector<ScalarT> alpha, beta;
+  // Past a relative residual of 1e-14 the Krylov space is exhausted and further rows of T are round-off
+  for (int j=0; j<minv.lanczos && rho > 1.0e-28*rho0; ++j) {
+    applyMass(p, q);
+    const ScalarT pq = dotp(p, q);
+    TEUCHOS_TEST_FOR_EXCEPTION(!(pq > 0.0), std::runtime_error,
+                               "Error: the Lanczos estimate of the Chebyshev interval on physics set " + setnames[set] +
+                               " found p^T M p <= 0 at step " + std::to_string(j+1) +
+                               ": the mass matrix is not positive definite on the free DOFs");
+    alpha.push_back(rho/pq);
+    r->update(-alpha.back(), *q, 1.0);
+    precondition();
+    const ScalarT rho_new = dotp(r, z);
+    beta.push_back(rho_new/rho);
+    p->update(1.0, *z, beta.back());
+    rho = rho_new;
+  }
+  const int m = alpha.size();
+  ScalarT ritz_lo = 0.0, ritz_hi = 0.0;
+  if (m >= 2) {
+    vector<ScalarT> d(m), e(m-1);
+    for (int i=0; i<m; ++i) {
+      d[i] = 1.0/alpha[i] + (i > 0 ? beta[i-1]/alpha[i-1] : 0.0);
+      if (i+1 < m) {
+        e[i] = std::sqrt(beta[i])/alpha[i];
+      }
+    }
+    Teuchos::LAPACK<int,ScalarT> lapack;
+    ScalarT unused = 0.0;
+    int info = 0;
+    lapack.STEQR('N', m, d.data(), e.data(), &unused, 1, &unused, &info);
+    TEUCHOS_TEST_FOR_EXCEPTION(info != 0, std::runtime_error,
+                               "Error: LAPACK STEQR returned info = " + std::to_string(info) +
+                               " on the Lanczos matrix of physics set " + setnames[set]);
+    ritz_lo = d[0];
+    ritz_hi = d[m-1];
+    minv.lo = std::max(minv.elem_lo, 0.9*ritz_lo);
+    minv.hi = std::min(minv.elem_hi, 1.2*ritz_hi);
+    this->setChebyshevDegree(minv);
+  }
+
+  // Four power steps on E = I - C_k M in the D-norm measure the largest error of the polynomial
+  ScalarT measured = 0.0;
+  // A start other than the Lanczos one: hashFill adds salt*0x9E3779B97F4A7C15, so this is gid + 0xD1B54A32D192ED03
+  hashFill(r, 0x75B8311BA71FD2B7ULL);
+  this->zeroExplicitFixedDOFs(set, r);
+  ScalarT rn = dnorm(r);
+  for (int i=0; i<4 && rn > 0.0; ++i) {
+    applyMass(r, q);
+    this->chebyshevMassInverse(set, minv, 1.0, q, z);
+    r->update(-1.0, *z, 1.0);
+    const ScalarT en = dnorm(r);
+    measured = en/rn;
+    if (en > 0.0) {
+      r->scale(1.0/en);
+    }
+    rn = en > 0.0 ? 1.0 : 0.0;
+  }
+  if (Comm->getRank() == 0 && (verbosity >= 5 || explicit_cfg.operator_check)) {
+    std::ostringstream line;
+    line << std::scientific << std::setprecision(10) << "[EXPLICIT-MASS] Chebyshev mass inverse on set "
+         << setnames[set] << ": eig(D^-1 M) in [" << minv.lo << ", " << minv.hi << "] from " << m
+         << " Lanczos steps (Ritz values [" << ritz_lo << ", " << ritz_hi
+         << "] times 0.9 and 1.2, within the element bounds [" << minv.elem_lo << ", " << minv.elem_hi << "]), degree "
+         << minv.degree << " (" << minv.degree-1 << " mass applies), relative error <= " << std::setprecision(3)
+         << minv.eps << " if the interval holds the spectrum, " << measured << " measured";
+    cout << line.str() << endl;
+  }
 }
 
 // ========================================================================================
@@ -1411,6 +1621,14 @@ void SolverManager<Node>::setupExplicitSplit() {
                                "'Solver: sparse mass format: false' or 'Solver: use mass database: false' "
                                "(the sparse mass database does not fill the assembled mass)");
     int forced = solver_list.isParameter("Chebyshev degree") ? solver_list.get<int>("Chebyshev degree") : 0;
+    // 'Solver: Chebyshev interval: Lanczos': CG-Lanczos bounds within the element bounds (lanczosChebyshevInterval)
+    string interval = solver_list.isParameter("Chebyshev interval") ? solver_list.get<string>("Chebyshev interval") : "element";
+    TEUCHOS_TEST_FOR_EXCEPTION(interval != "element" && interval != "Lanczos", std::runtime_error,
+                               "Error: 'Solver: Chebyshev interval' must be 'element' or 'Lanczos', got '" + interval + "'");
+    int lanczos = solver_list.isParameter("Chebyshev Lanczos steps") ? solver_list.get<int>("Chebyshev Lanczos steps") : 40;
+    TEUCHOS_TEST_FOR_EXCEPTION(interval == "Lanczos" && lanczos < 2, std::runtime_error,
+                               "Error: 'Solver: Chebyshev Lanczos steps' must be at least 2, got " + std::to_string(lanczos));
+    lanczos = interval == "Lanczos" ? lanczos : 0;
     const size_t nsets = setnames.size();
     // Element bounds (Wathen 1987) hold for diagMass, which sums the element diagonals
     vector<vector<ScalarT> > elo(nsets), ehi(nsets);
@@ -1447,17 +1665,8 @@ void SolverManager<Node>::setupExplicitSplit() {
                                  "Error: the Chebyshev mass inverse of physics set " + setnames[set] +
                                  " needs 'Solver: sparse mass format: false' on this mesh: an element has two DOFs "
                                  "that are one global DOF (a periodic direction one element wide)");
-      ScalarT bound = (minv.hi - minv.lo)/(minv.hi + minv.lo);
-      // D^-1 M = I on every element: degree 1 is exact
-      if (minv.hi - minv.lo > 1.0e-12*minv.hi) {
-        ScalarT sigma = (minv.hi + minv.lo)/(minv.hi - minv.lo);
-        // Below 1e-14 the recurrence's round-off dominates; a tolerance >= 1 asks for degree 1
-        ScalarT target = std::min(std::max(minv.tol, (ScalarT)1.0e-14), (ScalarT)1.0);
-        minv.degree = forced > 0 ? forced : std::max(1, (int)std::ceil(std::acosh(1.0/target)/std::acosh(sigma)));
-        bound = 1.0/std::cosh(minv.degree*std::acosh(sigma));
-      }
-      // 1/T_k holds in exact arithmetic; the recurrence adds about k unit round-offs
-      minv.eps = std::max(bound, 5.0*minv.degree*std::numeric_limits<ScalarT>::epsilon());
+      minv.forced = forced;
+      this->setChebyshevDegree(minv);
       if (minv.degree > 1) {
         explicitChebWork[set] = {linalg->getNewVector(set), linalg->getNewVector(set)};
         if (assembler->matrix_free && linalg->getHaveOverlapped()) {
@@ -1473,6 +1682,15 @@ void SolverManager<Node>::setupExplicitSplit() {
              << " elements (within 10% of an end), degree " << minv.degree << " (" << minv.degree-1
              << " mass applies), relative error <= " << std::setprecision(3) << minv.eps;
         cout << line.str() << endl;
+      }
+      if (lanczos > 0 && minv.hi - minv.lo > 1.0e-12*minv.hi) {
+        minv.lanczos = lanczos;
+        minv.elem_lo = minv.lo;
+        minv.elem_hi = minv.hi;
+        // The averaged loss rebuilds the mass at the first step of its set, so that set estimates there
+        if (!(averaged_loss && (int)set == averaged_loss_set)) {
+          this->lanczosChebyshevInterval(set);
+        }
       }
     }
   }
@@ -1612,6 +1830,19 @@ void SolverManager<Node>::setupExplicitSplit() {
     if (this->explicitMassUnused(set)) {
       explicitMass[set] = Teuchos::null;
     }
+  }
+
+  // Chebyshev leaves the flagged DOFs unchanged; point DOFs are written by setDirichlet but not flagged
+  explicitPrevIsStage = vector<bool>(setnames.size(), false);
+  for (size_t set=0; set<setnames.size() && set<explicitMassInv.size(); ++set) {
+    GO local_points = 0, points = 0;
+    for (size_t block=0; block<disc->point_dofs[set].size(); ++block) {
+      local_points += disc->point_dofs[set][block].size();
+    }
+    Teuchos::reduceAll<int, GO>(*Comm, Teuchos::REDUCE_SUM, 1, &local_points, &points);
+    explicitPrevIsStage[set] = maxnumstages[set] == 1 && maxnumsteps[set] == 1 && points == 0 &&
+                               explicitMassInv[set].mode == ExplicitMassInverse::Mode::Chebyshev &&
+                               (!usestrongDBCs || staticDirichletData[set]);
   }
 
   debugger->print("**** Finished SolverManager::setupExplicitSplit()");
@@ -2610,7 +2841,15 @@ void SolverManager<Node>::setupFixedDOFs(Teuchos::RCP<Teuchos::ParameterList> & 
   
   scalarDirichletData = vector<bool>(numSets,false);
   staticDirichletData = vector<bool>(numSets,true);
-  
+  zeroDirichletData = vector<bool>(numSets,fully_explicit);
+  for (size_t set=0; set<numSets; ++set) {
+    for (size_t block=0; block<blocknames.size(); ++block) {
+      if (physics->physics_settings[set][block].isSublist("Dirichlet conditions")) {
+        zeroDirichletData[set] = zeroDirichletData[set] && allLiteralZero(physics->physics_settings[set][block].sublist("Dirichlet conditions"));
+      }
+    }
+  }
+
   if (usestrongDBCs) {
     for (size_t set=0; set<numSets; ++set) {
       fixedDOF_soln.push_back(linalg->getNewOverlappedVector(set));

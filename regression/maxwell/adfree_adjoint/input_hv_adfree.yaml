@@ -1,0 +1,16 @@
+%YAML 1.1
+---
+# input_hv_ad.yaml with 'AD-free adjoint: true'; its ROL check lines must match to round-off.
+# Questions? Contact Alexey Voronin
+ANONYMOUS:
+  Mesh input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Physics input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Discretization input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Parameters input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Functions input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Solver input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Analysis input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Postprocess input file: ../../optimization/hess_vec_check_lq_exact/input.yaml
+  Solver:
+    AD-free adjoint: true
+...

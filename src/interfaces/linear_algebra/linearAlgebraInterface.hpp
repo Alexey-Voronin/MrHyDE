@@ -24,6 +24,7 @@
 #include <BelosConfigDefs.hpp>
 #include <BelosLinearProblem.hpp>
 #include <BelosTpetraAdapter.hpp>
+#include <KokkosSparse_SortCrs.hpp>
 
 // MueLu
 #include <MueLu.hpp>
@@ -91,6 +92,9 @@ public:
    */
   void setupLinearAlgebra();
   
+  // The set's overlapped graph from the element DOF lists, built on the device; max_row gets the duplicate-counted longest row
+  Teuchos::RCP<LA_CrsGraph> buildElementGraph(const size_t & set, size_t & max_row);
+
   // ========================================================================================
   // Get physics state linear algebra objects
   // ========================================================================================
@@ -161,6 +165,13 @@ public:
    * @return Newly created state-parameter matrix.
    */
   matrix_RCP getNewParamStateMatrix(const size_t & set);
+
+  // Keeps mat as the parameter-state matrix getNewParamStateMatrix returns while it is reused
+  void setParamStateMatrix(const size_t & set, const matrix_RCP & mat);
+
+  // A copy of A without the rows where flags (on A's row map) is nonzero; A itself for null flags (public: nvcc
+  // needs it for its kernel)
+  matrix_RCP withoutFlaggedRows(const matrix_RCP & A, const vector_RCP & flags);
   
   // ========================================================================================
   // ========================================================================================
@@ -315,8 +326,9 @@ public:
    * @param set Block/set index.
    * @param vec Destination (owned) vector.
    * @param vec_over Source (overlapped) vector.
+   * @param restricted vec is the owned rows of vec_over, so the owned-row copy is skipped.
    */
-  void exportVectorFromOverlapped(const size_t & set, vector_RCP & vec, vector_RCP & vec_over);
+  void exportVectorFromOverlapped(const size_t & set, vector_RCP & vec, vector_RCP & vec_over, const bool restricted = false);
   
   /**
    * @brief Export vector from overlapped to owned map using REPLACE mode.
@@ -364,7 +376,7 @@ public:
   void exportParamMatrixFromOverlapped(matrix_RCP & mat, matrix_RCP & mat_over);
   
   /**
-   * @brief Import vector from owned to overlapped using ADD mode.
+   * @brief Import vector from owned to overlapped using INSERT mode.
    * @param set Block/set index.
    * @param vec_over Destination overlapped vector.
    * @param vec Source owned vector.
