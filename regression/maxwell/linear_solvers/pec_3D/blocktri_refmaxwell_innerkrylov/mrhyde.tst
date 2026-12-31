@@ -5,9 +5,11 @@ sys.path.append("../../../../scripts")
 sys.path.append("../../../../../scripts/data_processing")
 from mrhyde_test_support import *
 from trilinos_env import enable_trilinos_debug
-from parse_log import iterations, stats, check, Results, inner_krylov, inner_krylov_sweeps
+from parse_log import iterations, stats, check, Results, inner_krylov, inner_krylov_sweeps, timer_calls
 
-its = mrhyde_test_support('''AMG pivot and RefMaxwell Schur blocks wrapped in inner Belos solves.''')
+its = mrhyde_test_support('''AMG pivot and RefMaxwell Schur blocks wrapped in inner Belos solves. input_cg and
+input_cg_native wrap them in Block CG, run by Belos and by MrHyDE ('inner krylov native: true'): the same
+counts, residuals and energies, with one preconditioner apply fewer per inner solve.''')
 its.opts.verbose = True
 
 #TESTING active
@@ -59,6 +61,33 @@ res.add(bool(fired), "non-flexible outer refused",
         else "ran anyway without 'Flexible Gmres: true'")
 if fired:
     open("mrhyde_noflex.log", "w").write("\n".join(lines[:fired[0] + 1]) + "\n")
+
+status += its.call('mpiexec -n 4 ../../../../mrhyde input_cg.yaml >& mrhyde_cg.log')
+status += its.call('mpiexec -n 4 ../../../../mrhyde input_cg_native.yaml >& mrhyde_cg_native.log')
+belos, native = [open(f).read().splitlines() for f in ("mrhyde_cg.log", "mrhyde_cg_native.log")]
+same = lambda parse: parse(belos) == parse(native)
+res.add(bool(iterations(belos)) and same(iterations) and same(inner_krylov), "native inner CG: Belos's counts",
+        "outer %s, inner rows %d" % (iterations(native), len(inner_krylov(native))))
+printed = lambda lines: [l for l in lines if l.startswith("Iter ") or "Integrated quantities" in l]
+res.add(bool(printed(belos)) and same(printed), "native inner CG: Belos's residuals and energies",
+        "%d printed lines" % len(printed(belos)))
+splits = (inner_krylov_sweeps(belos) or [{"splits": {}}])[0]["splits"]
+for k, name in enumerate(("B", "E")):
+    label = "BlockTri split %d (%s) inner: Operation Prec*x" % (k, name)
+    b, n = timer_calls(belos, label), timer_calls(native, label)
+    solves = splits.get(name, {}).get("solves")
+    res.add(None not in (b, n, solves) and b - n == solves, "native inner CG: one apply fewer per %s solve" % name,
+            "%s preconditioner applies %s by Belos, %s native, %s inner solves" % (name, b, n, solves))
+
+GUARD_NATIVE = "'inner krylov native: true' runs Belos's Block CG in MrHyDE"
+its.call('mpiexec -n 4 ../../../../mrhyde input_cg_native_guard.yaml >& mrhyde_cg_native_guard.log',
+         ignore_status=True)
+lines = open("mrhyde_cg_native_guard.log").read().splitlines()
+fired = [i for i, l in enumerate(lines) if GUARD_NATIVE in l]
+res.add(bool(fired), "native inner solve refuses GMRES",
+        "guard fired, run aborted as intended" if fired else "ran a GMRES inner solve with 'inner krylov native: true'")
+if fired:
+    open("mrhyde_cg_native_guard.log", "w").write("\n".join(lines[:fired[0] + 1]) + "\n")
 
 check(solves=10, mean=7.6, imax=8, res=res)
 

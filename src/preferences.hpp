@@ -172,6 +172,9 @@ typedef AssemblyNode SubgridSolverNode;
 typedef Kokkos::Device<HostExec,HostMem> HostDevice;
 typedef Kokkos::Device<AssemblyExec,AssemblyMem> AssemblyDevice;
 
+// Whether host code can access the memory of Space (a memory or execution space, a Kokkos device or a Tpetra node)
+template<class Space> inline constexpr bool on_host = Kokkos::SpaceAccessibility<Kokkos::HostSpace, typename Space::memory_space>::accessible;
+
 // Kokkos object typedefs (preferable to use Kokkos::View<*,Device>)
 typedef Kokkos::DynRankView<double,PHX::Device> DRV; // for interacting with Intrepid2/Panzer
 typedef Kokkos::View<LO**,AssemblyDevice> LIDView;

@@ -140,6 +140,8 @@ public:
     }
     return rowSplit_;
   }
+  // Device copy of rowSplit(); splitRowScales fills it at first use on a GPU
+  Kokkos::View<int*, typename Node::device_type> & rowSplitDevice() const { return rowSplitDev_; }
 
   void apply(const LA_MultiVector & X,
              LA_MultiVector & Y,
@@ -208,6 +210,7 @@ private:
   mutable size_t cached_nvec_ = 0;
   mutable std::vector<int> rowSplit_;
   mutable bool rowSplitBuilt_ = false;
+  mutable Kokkos::View<int*, typename Node::device_type> rowSplitDev_;
 };
 
 namespace detail {

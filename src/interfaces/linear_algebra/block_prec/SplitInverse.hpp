@@ -108,6 +108,19 @@ maybeWrapInInnerKrylov(const Teuchos::RCP<LinearSolverContext<Node> > & cntxt,
     ? blockList.get<int>("inner krylov max iters") : 5;
   const double innerTol = blockList.isParameter("inner krylov tol")
     ? blockList.get<double>("inner krylov tol") : 1.0e-2;
+  // Per-split timers; under the default 'Belos' label they merge with the outer solver's.
+  const std::string timerLabel = label + " (" + cntxt->split(split).name + ") inner";
+  if (blockList.isParameter("inner krylov native") && blockList.get<bool>("inner krylov native")) {
+    TEUCHOS_TEST_FOR_EXCEPTION(innerSolver != "Block CG" || blockList.isParameter("inner krylov history file"),
+      std::runtime_error,
+      "[" << label << "] 'inner krylov native: true' runs Belos's Block CG in MrHyDE, which writes no history file; "
+      "deck has 'inner krylov solver: " << innerSolver << "'"
+      << (blockList.isParameter("inner krylov history file") ? " and an 'inner krylov history file'." : "."));
+    cntxt->inner_krylov_log->registerSplit(split, cntxt->split(split).name, innerMaxIters);
+    return Teuchos::rcp(new InnerKrylovOp(Teuchos::rcp(new InnerCG(tpetraToThyraConst<Node>(blockMat), innerPrec,
+                                                                   innerTol, innerMaxIters, timerLabel)),
+                                          cntxt->inner_krylov_log, split));
+  }
   const Teuchos::RCP<Teuchos::FancyOStream> history = blockList.isParameter("inner krylov history file")
     ? cntxt->inner_krylov_log->history(blockList.get<std::string>("inner krylov history file"),
                                        *blockMat->getComm())
@@ -124,8 +137,7 @@ maybeWrapInInnerKrylov(const Teuchos::RCP<LinearSolverContext<Node> > & cntxt,
   solverList.set("Output Frequency", history.is_null() ? 0 : 1);
   solverList.set("Output Style", static_cast<int>(Belos::Brief));
   solverList.set("Implicit Residual Scaling", std::string("Norm of Initial Residual"));
-  // Per-split timers; under the default 'Belos' label they merge with the outer solver's.
-  solverList.set("Timer Label", label + " (" + cntxt->split(split).name + ") inner");
+  solverList.set("Timer Label", timerLabel);
   if (verbosity >= 10 && blockMat->getComm()->getRank() == 0) {
     std::cout << "[" << label << "] wrapping block preconditioner in inner Belos '"
               << innerSolver << "' (max iters=" << innerMaxIters

@@ -74,18 +74,45 @@ private:
 };
 
 // d_k = 1 / ||r_k|| on the rows of split k (rowSplit[lid] = k), or 1 / ||r|| where r_k = 0;
-// the norms are collective.
+// the norms are collective. On a GPU the sums and d stay on the device (rowSplitDev: rowSplit, copied at first use).
 template<class Node>
 void splitRowScales(const typename BlockTypes<Node>::MultiVector & r, const std::vector<int> & rowSplit,
-                    const size_t numSplits, typename BlockTypes<Node>::Vector & d) {
+                    Kokkos::View<int*, typename Node::device_type> & rowSplitDev, const size_t numSplits,
+                    typename BlockTypes<Node>::Vector & d) {
+  using exec = typename Node::execution_space;
+  constexpr bool host = on_host<Node>;
   auto slot = [&](const size_t i) { return rowSplit[i] < 0 ? numSplits : static_cast<size_t>(rowSplit[i]); };
   std::vector<ScalarT> localSq(numSplits + 1, 0.0), globalSq(numSplits + 1, 0.0);
-  {
+  if (host) {
     auto rv = r.getLocalViewHost(Tpetra::Access::ReadOnly);
     for (size_t i = 0; i < rowSplit.size(); ++i) {
       for (size_t j = 0; j < r.getNumVectors(); ++j) {
         localSq[slot(i)] += rv(i, j) * rv(i, j);
       }
+    }
+  }
+  else {
+    if (rowSplitDev.extent(0) != rowSplit.size()) {
+      rowSplitDev = Kokkos::View<int*, typename Node::device_type>("split of each row", rowSplit.size());
+      Kokkos::deep_copy(rowSplitDev, Kokkos::View<const int*, Kokkos::HostSpace,
+                                                  Kokkos::MemoryTraits<Kokkos::Unmanaged> >(rowSplit.data(), rowSplit.size()));
+    }
+    auto rv = r.getLocalViewDevice(Tpetra::Access::ReadOnly);
+    auto rs = rowSplitDev;
+    const size_t nvec = r.getNumVectors();
+    for (size_t k = 0; k <= numSplits; ++k) {
+      // the last sum takes the rows of no split (rowSplit < 0)
+      const int key = (k == numSplits) ? -1 : static_cast<int>(k);
+      ScalarT s = 0.0;
+      Kokkos::parallel_reduce("split row scales", Kokkos::RangePolicy<exec>(0, rs.extent(0)),
+                              KOKKOS_LAMBDA (const size_t i, ScalarT & acc) {
+        if (rs(i) == key || (key < 0 && rs(i) < 0)) {
+          for (size_t j = 0; j < nvec; ++j) {
+            acc += rv(i, j) * rv(i, j);
+          }
+        }
+      }, s);
+      localSq[k] = s;
     }
   }
   Teuchos::reduceAll<int, ScalarT>(*r.getMap()->getComm(), Teuchos::REDUCE_SUM,
@@ -96,8 +123,20 @@ void splitRowScales(const typename BlockTypes<Node>::MultiVector & r, const std:
   for (size_t k = 0; k < numSplits; ++k) {
     if (globalSq[k] > 0.0) scale[k] = 1.0 / std::sqrt(globalSq[k]);
   }
-  auto dv = d.getLocalViewHost(Tpetra::Access::OverwriteAll);
-  for (size_t i = 0; i < rowSplit.size(); ++i) dv(i, 0) = scale[slot(i)];
+  if (host) {
+    auto dv = d.getLocalViewHost(Tpetra::Access::OverwriteAll);
+    for (size_t i = 0; i < rowSplit.size(); ++i) dv(i, 0) = scale[slot(i)];
+    return;
+  }
+  Kokkos::View<ScalarT*, typename Node::device_type> sc("split scales", numSplits + 1);
+  Kokkos::deep_copy(sc, Kokkos::View<const ScalarT*, Kokkos::HostSpace,
+                                     Kokkos::MemoryTraits<Kokkos::Unmanaged> >(scale.data(), scale.size()));
+  auto dv = d.getLocalViewDevice(Tpetra::Access::OverwriteAll);
+  auto rs = rowSplitDev;
+  const int last = static_cast<int>(numSplits);
+  Kokkos::parallel_for("split row scales d", Kokkos::RangePolicy<exec>(0, rs.extent(0)), KOKKOS_LAMBDA (const size_t i) {
+    dv(i, 0) = sc(rs(i) < 0 ? last : rs(i));
+  });
 }
 
 // Belos solves (D J)(M D^{-1}) y = D r, so it minimizes and tests D(r - J x).
@@ -125,7 +164,7 @@ maybeScaleSplits(const Teuchos::RCP<LinearSolverContext<Node> > & cntxt,
   if (c.rhs.is_null() || c.rhs->getMap().get() != r.getMap().get() || c.rhs->getNumVectors() != r.getNumVectors()) {
     c.rhs = Teuchos::rcp(new LA_MultiVector(r.getMap(), r.getNumVectors(), false));
   }
-  splitRowScales<Node>(r, adapter->rowSplit(), adapter->numSplits(), *c.d);
+  splitRowScales<Node>(r, adapter->rowSplit(), adapter->rowSplitDevice(), adapter->numSplits(), *c.d);
   c.dinv->reciprocal(*c.d);
   c.rhs->elementWiseMultiply(1.0, *c.d, r, 0.0);
   c.op->setOperator(problem.getOperator());

@@ -10,8 +10,10 @@
 
 #include "block_prec/BlockTypes.hpp"
 
+#include <BelosThyraAdapter.hpp>
 #include <Teuchos_CommHelpers.hpp>
 #include <Teuchos_FancyOStream.hpp>
+#include <Teuchos_TimeMonitor.hpp>
 #include <Teuchos_oblackholestream.hpp>
 #include <Thyra_LinearOpWithSolveBase.hpp>
 #include <Thyra_MultiVectorStdOps.hpp>
@@ -23,6 +25,8 @@
 #include <ostream>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace MrHyDE {
 namespace block_prec {
@@ -147,8 +151,92 @@ struct InnerKrylovLog {
   }
 };
 
+// Belos's Block CG on one right-hand side (BelosCGIter.hpp) through the same Thyra calls in the same order, so its
+// iterates are Belos's bit for bit, without the preconditioner apply that Belos makes after the last iterate.
+class InnerCG {
+public:
+  using MV = Thyra::MultiVectorBase<ScalarT>;
+  using OP = Thyra::LinearOpBase<ScalarT>;
+
+  InnerCG(const Teuchos::RCP<const OP> & A, const Teuchos::RCP<const OP> & M, const double tol,
+          const int maxIters, const std::string & timerLabel)
+    : A_(A), M_(M), tol_(tol), max_iters_(maxIters),
+      op_timer_(Teuchos::TimeMonitor::getNewCounter(timerLabel + ": Operation Op*x")),
+      prec_timer_(Teuchos::TimeMonitor::getNewCounter(timerLabel + ": Operation Prec*x")) {}
+
+  const OP & op() const { return *A_; }
+
+  // X starts at zero; returns the iteration count and whether the residual test passed.
+  std::pair<int, bool> solve(const MV & B, MV & X) const {
+    using MVT = Belos::MultiVecTraits<ScalarT, MV>;
+    using OPT = Belos::OperatorTraits<ScalarT, MV, OP>;
+    TEUCHOS_TEST_FOR_EXCEPTION(MVT::GetNumberVecs(B) != 1, std::runtime_error,
+      "inner krylov native: one right-hand side per solve, got " << MVT::GetNumberVecs(B) << ".");
+    // Kept across applies: on a GPU each allocation and free synchronizes the device
+    if (R_.is_null() || !R_->range()->isCompatible(*B.range())) {
+      R_ = MVT::Clone(B, 1);
+      Z_ = MVT::Clone(B, 1);
+      P_ = MVT::Clone(B, 1);
+      AP_ = MVT::Clone(B, 1);
+    }
+    const ScalarT one = 1.0;
+    std::vector<ScalarT> rz(1), pAp(1), res(1), scale(1);
+    // Belos's initial residual B - A*0 is B bit for bit
+    MVT::Assign(B, *R_);
+    MVT::MvNorm(*R_, scale);
+    res = scale;
+    precondition(*R_, *Z_);
+    MVT::Assign(*Z_, *P_);
+    MVT::MvDot(*R_, *Z_, rz);
+    int iter = 0;
+    while (true) {
+      // Belos's implicit residual test, scaled by the initial residual's norm
+      const ScalarT test = scale[0] != 0.0 ? res[0] / scale[0] : res[0];
+      if (test <= tol_) return std::make_pair(iter, true);
+      if (!(test > tol_)) {
+        // A NaN: Belos zeroes the solution and reports no convergence
+        MVT::MvInit(X, 0.0);
+        return std::make_pair(iter, false);
+      }
+      if (iter >= max_iters_) return std::make_pair(iter, false);
+      if (iter > 0) {
+        // Belos makes these at the end of every iteration, the last one included
+        const ScalarT rz_old = rz[0];
+        precondition(*R_, *Z_);
+        MVT::MvDot(*R_, *Z_, rz);
+        MVT::MvAddMv(one, *Z_, rz[0] / rz_old, *P_, *P_);
+      }
+      ++iter;
+      {
+        Teuchos::TimeMonitor timer(*op_timer_);
+        OPT::Apply(*A_, *P_, *AP_);
+      }
+      MVT::MvDot(*P_, *AP_, pAp);
+      const ScalarT alpha = rz[0] / pAp[0];
+      TEUCHOS_TEST_FOR_EXCEPTION(alpha <= 0.0, std::runtime_error,
+        "inner krylov native: non-positive p^T A p at iteration " << iter
+        << "; CG needs a symmetric positive definite split and preconditioner.");
+      MVT::MvAddMv(one, X, alpha, *P_, X);
+      MVT::MvAddMv(one, *R_, -alpha, *AP_, *R_);
+      MVT::MvNorm(*R_, res);
+    }
+  }
+
+private:
+  void precondition(const MV & x, MV & y) const {
+    Teuchos::TimeMonitor timer(*prec_timer_);
+    Belos::OperatorTraits<ScalarT, MV, OP>::Apply(*M_, x, y);
+  }
+
+  Teuchos::RCP<const OP> A_, M_;
+  double tol_;
+  int max_iters_;
+  Teuchos::RCP<Teuchos::Time> op_timer_, prec_timer_;
+  mutable Teuchos::RCP<MV> R_, Z_, P_, AP_;
+};
+
 // Applies inv(op(lows)) as Thyra::DefaultInverseLinearOp does, but keeps the Belos iteration
-// count that Thyra drops.
+// count that Thyra drops; with an InnerCG instead of lows, the solve is MrHyDE's.
 class InnerKrylovOp : public Thyra::LinearOpBase<ScalarT> {
 public:
   InnerKrylovOp(const Teuchos::RCP<const Thyra::LinearOpWithSolveBase<ScalarT> > & lows,
@@ -156,12 +244,20 @@ public:
                 const Teuchos::RCP<Teuchos::FancyOStream> & history)
     : lows_(lows), log_(log), split_(split), history_(history) {}
 
-  Teuchos::RCP<const Thyra::VectorSpaceBase<ScalarT> > range() const override { return lows_->range(); }
-  Teuchos::RCP<const Thyra::VectorSpaceBase<ScalarT> > domain() const override { return lows_->domain(); }
+  InnerKrylovOp(const Teuchos::RCP<const InnerCG> & cg, const Teuchos::RCP<InnerKrylovLog> & log, const size_t split)
+    : cg_(cg), log_(log), split_(split) {}
+
+  Teuchos::RCP<const Thyra::VectorSpaceBase<ScalarT> > range() const override {
+    return cg_.is_null() ? lows_->range() : cg_->op().range();
+  }
+  Teuchos::RCP<const Thyra::VectorSpaceBase<ScalarT> > domain() const override {
+    return cg_.is_null() ? lows_->domain() : cg_->op().domain();
+  }
 
 protected:
   bool opSupportedImpl(Thyra::EOpTransp M_trans) const override {
-    return Thyra::solveSupports(*lows_, M_trans);
+    // Belos's Thyra solve supports the forward solve only, and so does the CG that follows it
+    return cg_.is_null() ? Thyra::solveSupports(*lows_, M_trans) : Thyra::real_trans(M_trans) == Thyra::NOTRANS;
   }
 
   void applyImpl(const Thyra::EOpTransp M_trans, const Thyra::MultiVectorBase<ScalarT> & X,
@@ -172,15 +268,25 @@ protected:
       T = Teuchos::rcpFromPtr(Y);
     }
     else {
-      T = Thyra::createMembers(Y->range(), Y->domain()->dim());
+      // Kept across applies: on a GPU each allocation and free synchronizes the device
+      if (T_.is_null() || !T_->range()->isCompatible(*Y->range()) || T_->domain()->dim() != Y->domain()->dim()) {
+        T_ = Thyra::createMembers(Y->range(), Y->domain()->dim());
+      }
+      T = T_;
       Thyra::scale(beta, Y);
     }
     Thyra::assign(T.ptr(), 0.0);
-    if (!history_.is_null()) log_->printHistoryHeader(*history_, split_);
-    const Thyra::SolveStatus<ScalarT> status = Thyra::solve<ScalarT>(*lows_, M_trans, X, T.ptr());
-    log_->record(split_, status.extraParameters.is_null()
-                   ? 0 : status.extraParameters->get<int>("Belos/Iteration Count", 0),
-                 status.solveStatus == Thyra::SOLVE_STATUS_CONVERGED);
+    if (!cg_.is_null()) {
+      const std::pair<int, bool> done = cg_->solve(X, *T);
+      log_->record(split_, done.first, done.second);
+    }
+    else {
+      if (!history_.is_null()) log_->printHistoryHeader(*history_, split_);
+      const Thyra::SolveStatus<ScalarT> status = Thyra::solve<ScalarT>(*lows_, M_trans, X, T.ptr());
+      log_->record(split_, status.extraParameters.is_null()
+                     ? 0 : status.extraParameters->get<int>("Belos/Iteration Count", 0),
+                   status.solveStatus == Thyra::SOLVE_STATUS_CONVERGED);
+    }
     if (beta == 0.0) {
       Thyra::scale(alpha, Y);
     }
@@ -191,9 +297,11 @@ protected:
 
 private:
   Teuchos::RCP<const Thyra::LinearOpWithSolveBase<ScalarT> > lows_;
+  Teuchos::RCP<const InnerCG> cg_;
   Teuchos::RCP<InnerKrylovLog> log_;
   size_t split_;
   Teuchos::RCP<Teuchos::FancyOStream> history_;
+  mutable Teuchos::RCP<Thyra::MultiVectorBase<ScalarT> > T_;
 };
 
 } // namespace block_prec
