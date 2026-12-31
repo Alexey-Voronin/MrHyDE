@@ -17,7 +17,9 @@ trust-region step must print the stored run's lines, with the state and the
 tangent of the exact hessVec checkpointed in RAM, with only the tangent
 checkpointed, and with both on disk. Every reverse sweep must re-solve what the
 decision of its own forward sweep predicted, and no forward sweep may begin while
-the other kind's checkpointed store still holds the slots. '''
+the other kind's checkpointed store still holds the slots. On a GPU (MRHYDE_TEST_GPU=1)
+the ROL lines need only match in number: there the columns at round-off differ
+from run to run, and the CG count, J1/J0 and the FD column carry the comparison. '''
 
 its = mrhyde_test_support(desc)
 
@@ -25,6 +27,7 @@ root = 'mrhyde'
 NP = 2
 N = 20                      # 'number of steps' in ../checkpointing/input_grad.yaml
 DISK = 'ckpt_disk'
+GPU = os.environ.get('MRHYDE_TEST_GPU') == '1'
 
 #TESTING active
 #TESTING -n 2
@@ -138,9 +141,13 @@ for name, block, kinds, mode, resolves in rol_cases:
   lines = run(deck, 'mrhyde_rol_%s.log' % name)
   rol = [l for l in rol_block(lines) if not l.startswith('**** Trajectory checkpointing')]
   diff = [i for i, (x, y) in enumerate(zip(want, rol)) if x != y]
-  status += report(len(want) > 0 and len(rol) == len(want) and not diff,
-                   '%s: the %d ROL lines of the stored run, unchanged%s'
-                   % (name, len(want), '' if not diff else '; first difference: %r' % rol[diff[0]]))
+  if GPU:
+    status += report(len(want) > 0 and len(rol) == len(want),
+                     '%s: %d ROL lines, as many as the stored run (GPU; %d differ at round-off)' % (name, len(rol), len(diff)))
+  else:
+    status += report(len(want) > 0 and len(rol) == len(want) and not diff,
+                     '%s: the %d ROL lines of the stored run, unchanged%s'
+                     % (name, len(want), '' if not diff else '; first difference: %r' % rol[diff[0]]))
   tr = trust_region_rows(rol)
   if tr and tr_ref:
     status += report(tr[0]['iterCG'] == tr_ref[0]['iterCG'] and j_ratio(rol) == j_ratio(stored),

@@ -200,6 +200,20 @@ class mrhyde_test_support:
 
     return status
 
+  # A log against its gold with 'diff -y', or on a GPU (MRHYDE_TEST_GPU=1), whose sums change order between runs, line
+  # by line with each printed float allowed one unit in its last digit
+  def gold_diff(self, log, gold):
+    if os.environ.get('MRHYDE_TEST_GPU') != '1':
+      return self.call('diff -y %s %s' % (log, gold))
+    a, b = open(log).read().splitlines(), open(gold).read().splitlines()
+    bad = [i for i, (x, y) in enumerate(zip(a, b)) if not same_to_last_digit(x, y)]
+    if len(a) == len(b) and not bad:
+      print('  %s matches %s to the last printed digit' % (log, gold))
+      return 0
+    print('FAIL  %s against %s: %s' % (log, gold, 'line %d: %r, gold %r' % (bad[0] + 1, a[bad[0]], b[bad[0]])
+                                       if bad else '%d lines, gold %d' % (len(a), len(b))))
+    return 1
+
   # This is the main routine for cleaning mrhyde.log files after they are generated
   def clean_log(self, logfile='mrhyde.log'):
     status = 0
@@ -351,6 +365,29 @@ class mrhyde_test_support:
 # ==============================================================================
 
 import re
+
+PRINTED_FLOAT = re.compile(r'^[-+]?(\d+\.\d*|\.\d+|\d+(?=[eE]))([eE][-+]?\d+)?$')
+
+def last_digit_unit(token):
+  """One unit in the last printed digit of a float token: 1e-6 for 4.063185, 1e-10 for 1.09691e-05."""
+  mantissa, _, exponent = token.lower().partition('e')
+  decimals = len(mantissa.split('.')[1]) if '.' in mantissa else 0
+  return 10.0 ** (int(exponent or 0) - decimals)
+
+def same_to_last_digit(x, y):
+  """Lines x and y equal word by word, except floats within one unit of the finer one's last printed digit."""
+  wx, wy = x.split(), y.split()
+  if len(wx) != len(wy):
+    return False
+  for s, t in zip(wx, wy):
+    if s == t:
+      continue
+    if not (PRINTED_FLOAT.match(s) and PRINTED_FLOAT.match(t)):
+      return False
+    # 1.5 units: one unit apart passes despite the binary rounding of the two values, two units do not
+    if abs(float(s) - float(t)) > 1.5 * min(last_digit_unit(s), last_digit_unit(t)):
+      return False
+  return True
 
 def extract_scalar(log_text, tag, group=1):
   """Pull the first floating-point number after `tag` on the same line.
